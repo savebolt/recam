@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
+use super::i18n;
 use crate::adb::{self, Adb, Device, DeviceEvent, MdnsKind, MdnsService};
 use crate::audio::{AudioBus, MeterSlot};
 use crate::pipeline::{AudioStatus, ExpectedHw, Pipeline, PipelineConfig, PipelineMic, Status};
@@ -28,7 +29,6 @@ use crate::settings::{OUTPUT_ASPECTS, OutputAspect, Settings, TIERS, WifiPhone, 
 use crate::vcam::{self, VirtualCamera};
 use crate::vmic::{self, Backend, CableKind, InstallOutcome, MicDevice, VirtualMic, VmicError};
 use crate::wifi::{self, QrPairing};
-use super::i18n;
 use crate::{platform, portable, resources};
 
 const DEVICE_POLL: Duration = Duration::from_millis(1500);
@@ -52,7 +52,9 @@ fn adb_missing_message(os: Os, bundled_dir: Option<&Path>) -> String {
             Some(dir) => format!("{ADB_MISSING} in {}", dir.display()),
             None => ADB_MISSING.into(),
         },
-        Os::Linux => "adb not found (install adb on Debian/Ubuntu or android-tools on Fedora/Arch)".into(),
+        Os::Linux => {
+            "adb not found (install adb on Debian/Ubuntu or android-tools on Fedora/Arch)".into()
+        }
     }
 }
 
@@ -63,7 +65,9 @@ pub enum MicInstall {
     Idle,
     Installing,
     RebootRequired,
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -109,6 +113,10 @@ pub struct Snapshot {
     pub fps: f32,
     /// Bit rate the phone streams at, in bits per second; 0 when not streaming.
     pub bitrate: u32,
+    /// The active phone is reached over Tailscale and a data saver profile caps the stream.
+    pub data_saver_active: bool,
+    /// Estimated megabytes per minute at the active data saver profile; 0 when off.
+    pub data_saver_mb_per_min: u32,
     /// Wi-Fi frame lag in milliseconds, or `None` over USB and when unavailable.
     pub lag_ms: Option<u32>,
     /// Every phone adb lists, to pick one from.
@@ -147,6 +155,8 @@ pub struct DeviceView {
     /// Human name, e.g. `OnePlus PHK110`, once known.
     pub name: Option<String>,
     pub wifi: bool,
+    /// Reached over Tailscale (a `100.64.0.0/10` address or a `*.ts.net` name).
+    pub tailscale: bool,
     /// `device`, `unauthorized`, `offline`…
     pub state: String,
     /// The phone's Android version when it is too old for camera capture (before 12).
@@ -192,10 +202,17 @@ pub struct AspectOption {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Notice {
-    LensHidden { id: String },
+    LensHidden {
+        id: String,
+    },
     /// The camera could not be turned on; pressing the button again may work.
-    StartFailed { message: String },
-    SizeChanged { width: u32, height: u32 },
+    StartFailed {
+        message: String,
+    },
+    SizeChanged {
+        width: u32,
+        height: u32,
+    },
 }
 
 /// What a pipeline reports, tagged with its generation.
@@ -204,7 +221,10 @@ enum Event {
     Status(Status),
     Zoom(f32),
     /// A Wi-Fi phone came back under another serial.
-    Serial { old: String, new: String },
+    Serial {
+        old: String,
+        new: String,
+    },
 }
 
 /// Per-phone facts fetched once per connection.
@@ -229,13 +249,19 @@ impl PhoneInfo {
 enum PlainIdentity {
     /// Verified `getprop ro.serialno` read from the live connection (tagged with its ADB
     /// `transport_id` when known, so a replacement connection at the same IP invalidates it).
-    Hardware { hw: String, transport_id: Option<String> },
+    Hardware {
+        hw: String,
+        transport_id: Option<String>,
+    },
     /// Explicitly picked/connected in this session when `ro.serialno` was unavailable, bound to
     /// the live ADB `transport_id`. Evicted as soon as that transport ends or is replaced.
     SessionOnly(String),
     /// Probed while connected, but `ro.serialno` could not be read; retried after
     /// `PLAIN_PROBE_RETRY` or as soon as that transport disconnects or is replaced.
-    Unknown { transport_id: Option<String>, probed_at: Instant },
+    Unknown {
+        transport_id: Option<String>,
+        probed_at: Instant,
+    },
 }
 
 impl PlainIdentity {
@@ -245,7 +271,10 @@ impl PlainIdentity {
         match (hw, transport_id) {
             (Some(hw), transport_id) => Self::Hardware { hw, transport_id },
             (None, Some(tid)) => Self::SessionOnly(tid),
-            (None, None) => Self::Unknown { transport_id: None, probed_at: Instant::now() },
+            (None, None) => Self::Unknown {
+                transport_id: None,
+                probed_at: Instant::now(),
+            },
         }
     }
 
@@ -260,10 +289,20 @@ impl PlainIdentity {
     fn matches_live(&self, d: &Device) -> bool {
         match self {
             Self::SessionOnly(tid) => d.transport_id.as_deref() == Some(tid.as_str()),
-            Self::Hardware { transport_id: Some(tid), .. } | Self::Unknown { transport_id: Some(tid), .. } => {
-                d.transport_id.as_deref() == Some(tid.as_str())
+            Self::Hardware {
+                transport_id: Some(tid),
+                ..
             }
-            Self::Hardware { transport_id: None, .. } | Self::Unknown { transport_id: None, .. } => true,
+            | Self::Unknown {
+                transport_id: Some(tid),
+                ..
+            } => d.transport_id.as_deref() == Some(tid.as_str()),
+            Self::Hardware {
+                transport_id: None, ..
+            }
+            | Self::Unknown {
+                transport_id: None, ..
+            } => true,
         }
     }
 }
@@ -372,12 +411,18 @@ pub struct Controller {
 impl Controller {
     pub fn new(app: AppHandle, settings_path: PathBuf) -> Arc<Self> {
         let settings = Settings::load(&settings_path);
-        let forgotten = Forgotten { ids: settings.forgotten_wifi.iter().cloned().collect(), serials: HashSet::new() };
+        let forgotten = Forgotten {
+            ids: settings.forgotten_wifi.iter().cloned().collect(),
+            serials: HashSet::new(),
+        };
         let adb = Adb::locate().map_err(|e| log::error!("{e}")).ok();
         let server_file = server::server_file().map_err(|e| e.to_string());
         let camera_missing = vcam::installed().is_none();
         let problem = if adb.is_none() {
-            Some(adb_missing_message(platform::OS, resources::bundled_dir().as_deref()))
+            Some(adb_missing_message(
+                platform::OS,
+                resources::bundled_dir().as_deref(),
+            ))
         } else if let Err(e) = &server_file {
             Some(e.clone())
         } else {
@@ -464,7 +509,10 @@ impl Controller {
             })
             .unwrap();
         let c = this.clone();
-        std::thread::Builder::new().name("devices".into()).spawn(move || c.watch_devices(device_rx)).unwrap();
+        std::thread::Builder::new()
+            .name("devices".into())
+            .spawn(move || c.watch_devices(device_rx))
+            .unwrap();
         this
     }
 
@@ -500,7 +548,11 @@ impl Controller {
                     c.zoom,
                     c.sizes.len(),
                     c.high_speed.len(),
-                    if st.settings.is_broken(&model, &c.id) { ", hidden: sent no picture" } else { "" },
+                    if st.settings.is_broken(&model, &c.id) {
+                        ", hidden: sent no picture"
+                    } else {
+                        ""
+                    },
                 );
             }
         }
@@ -517,7 +569,10 @@ impl Controller {
         if let Some(notice) = &st.notice {
             out += &format!("Notice: {notice:?}\n");
         }
-        out += &format!("Settings: {}\n", serde_json::to_string_pretty(&st.settings).unwrap_or_default());
+        out += &format!(
+            "Settings: {}\n",
+            serde_json::to_string_pretty(&st.settings).unwrap_or_default()
+        );
         out
     }
 
@@ -534,13 +589,18 @@ impl Controller {
             mic.supported, st.mic_on, mic.status, mic.backend,
         );
         if let Some(device) = mic.device {
-            out += &format!("Device: id={:?}, name={:?}, app_name={:?}\n", device.id, device.name, device.app_name);
+            out += &format!(
+                "Device: id={:?}, name={:?}, app_name={:?}\n",
+                device.id, device.name, device.app_name
+            );
         } else {
             out += "Device: none\n";
         }
         out += &format!(
             "Discovered devices: {}\nAudioStats: {:?}\nlast_vmic_error: {:?}\n",
-            mic.devices.len(), self.audio_bus.stats(), st.last_vmic_error,
+            mic.devices.len(),
+            self.audio_bus.stats(),
+            st.last_vmic_error,
         );
         out
     }
@@ -550,7 +610,9 @@ impl Controller {
         let st = self.state.lock().unwrap();
         let d = st.active(&self.forgotten.lock().unwrap())?;
         let phone = st.phones.get(&d.serial);
-        let name = phone.and_then(|p| p.name.clone()).or_else(|| d.model.clone())?;
+        let name = phone
+            .and_then(|p| p.name.clone())
+            .or_else(|| d.model.clone())?;
         Some(match phone.and_then(|p| p.android.as_deref()) {
             Some(v) => format!("{name}, Android {v}"),
             None => name,
@@ -563,6 +625,7 @@ impl Controller {
             model: d.model.clone().unwrap_or_else(|| d.serial.clone()),
             name: st.phones.get(&d.serial).and_then(|p| p.name.clone()),
             wifi: d.is_wifi(),
+            tailscale: wifi::is_tailscale_serial(&d.serial),
             state: d.state.clone(),
             old_android: st
                 .phones
@@ -580,7 +643,13 @@ impl Controller {
         let capture = selected.and_then(|c| capture_mode(s, c));
         let fps_options = match selected {
             Some(cam) => cameras::fps_options(cam, target, s.allow_high_speed),
-            None => [30, 60].map(|fps| FpsOption { value: fps, fps, high_speed: false }).to_vec(),
+            None => [30, 60]
+                .map(|fps| FpsOption {
+                    value: fps,
+                    fps,
+                    high_speed: false,
+                })
+                .to_vec(),
         };
         Snapshot {
             settings: st.settings.clone(),
@@ -588,7 +657,7 @@ impl Controller {
             mic_on: st.mic_on,
             mic: st.mic_view(),
             status: st.status.clone(),
-            device,
+            device: device.clone(),
             cameras: usable
                 .iter()
                 .map(|c| CameraView {
@@ -607,10 +676,18 @@ impl Controller {
             upscaled: capture.is_some_and(|m| m.size.1 < tier),
             fps_options,
             capture,
-            high_speed_offered: selected.is_some_and(|c| cameras::sixty_needs_high_speed(c, target)),
+            high_speed_offered: selected
+                .is_some_and(|c| cameras::sixty_needs_high_speed(c, target)),
             torch: st.torch,
             fps: st.fps,
             bitrate: st.bitrate,
+            data_saver_active: device
+                .as_ref()
+                .is_some_and(|d| st.settings.data_saver_active(&d.serial)),
+            data_saver_mb_per_min: device
+                .as_ref()
+                .filter(|d| st.settings.data_saver_active(&d.serial))
+                .map_or(0, |_| st.settings.data_saver.mb_per_min()),
             lag_ms: st.lag_ms,
             devices: st.devices.iter().map(view).collect(),
             wifi_phones: st
@@ -712,8 +789,14 @@ impl Controller {
             self.stop_mic(st, AudioStatus::Off);
             return;
         }
-        let id = requested.or_else(|| device.map(|d| d.id.as_str())).map(str::to_string);
-        let name = device.map(|d| d.name.as_str()).or(id.as_deref()).unwrap_or("Plugcam Microphone").to_string();
+        let id = requested
+            .or_else(|| device.map(|d| d.id.as_str()))
+            .map(str::to_string);
+        let name = device
+            .map(|d| d.name.as_str())
+            .or(id.as_deref())
+            .unwrap_or("Plugcam Microphone")
+            .to_string();
         let reusable = st.vmic.as_ref().is_some_and(|mic| {
             id.as_deref().is_none_or(|id| mic.device().id == id) && mic.lost().is_none()
         });
@@ -732,14 +815,19 @@ impl Controller {
                             st.mic_devices = vmic::devices();
                             AudioStatus::DeviceLost { name }
                         }
-                        other => AudioStatus::Failed { message: other.to_string() },
+                        other => AudioStatus::Failed {
+                            message: other.to_string(),
+                        },
                     };
                     self.stop_mic(st, status);
                     return;
                 }
             }
         }
-        let mic = st.vmic.as_ref().expect("virtual microphone opened or reused");
+        let mic = st
+            .vmic
+            .as_ref()
+            .expect("virtual microphone opened or reused");
         st.settings.mic_device = Some(mic.device().id.clone());
         st.settings.mic_enabled = true;
         self.audio_bus.set_gain(st.settings.mic_gain);
@@ -780,7 +868,8 @@ impl Controller {
             Ok(InstallOutcome::Installed) => {
                 st.mic_devices = vmic::devices();
                 if st.settings.mic_device.is_none()
-                    && let Some(device) = vmic::preferred(&st.mic_devices).filter(|d| d.kind == CableKind::VbCable)
+                    && let Some(device) =
+                        vmic::preferred(&st.mic_devices).filter(|d| d.kind == CableKind::VbCable)
                 {
                     st.settings.mic_device = Some(device.id.clone());
                     self.save(&st.settings);
@@ -789,7 +878,9 @@ impl Controller {
             }
             Ok(InstallOutcome::RebootRequired) => MicInstall::RebootRequired,
             Ok(InstallOutcome::Cancelled | InstallOutcome::NotNeeded) => MicInstall::Idle,
-            Err(message) => MicInstall::Failed { message: message.clone() },
+            Err(message) => MicInstall::Failed {
+                message: message.clone(),
+            },
         };
         self.publish(&mut st);
         result
@@ -816,7 +907,9 @@ impl Controller {
                 vcam.is_connected()
             }
             fn create_vcam(&mut self, w: u32, h: u32) -> Result<VirtualCamera, String> {
-                vcam::locate().and_then(|dll| VirtualCamera::create(&dll, w, h)).map_err(|e| e.to_string())
+                vcam::locate()
+                    .and_then(|dll| VirtualCamera::create(&dll, w, h))
+                    .map_err(|e| e.to_string())
             }
             fn clear_preview(&mut self) {
                 self.0.preview.set_uncropped(false);
@@ -825,7 +918,12 @@ impl Controller {
             fn mark_audio_gap(&mut self) {
                 self.0.audio_bus.mark_gap();
             }
-            fn start(&mut self, st: &mut State, vcam: Option<VirtualCamera>, keep_last_frame: bool) {
+            fn start(
+                &mut self,
+                st: &mut State,
+                vcam: Option<VirtualCamera>,
+                keep_last_frame: bool,
+            ) {
                 self.0.start_pipeline(st, vcam, keep_last_frame);
             }
             fn publish(&mut self, st: &mut State) {
@@ -837,7 +935,9 @@ impl Controller {
     }
 
     fn start_pipeline(&self, st: &mut State, vcam: Option<VirtualCamera>, keep_last_frame: bool) {
-        let (Some(adb), Ok(server_file)) = (self.adb.clone(), self.server_file.clone()) else { return };
+        let (Some(adb), Ok(server_file)) = (self.adb.clone(), self.server_file.clone()) else {
+            return;
+        };
 
         let params = st.camera_on.then(|| self.camera_params(st));
         let generation = st.generation;
@@ -863,6 +963,8 @@ impl Controller {
             serial,
             expected_hw,
             params,
+            data_saver: st.settings.data_saver,
+            output_aspect: st.settings.output_aspect(),
             mic,
             keep_last_frame,
             mirror: st.settings.mirror,
@@ -875,9 +977,17 @@ impl Controller {
                 let _ = zoom_tx.send((generation, Event::Zoom(z)));
             })),
             on_serial: Some(Arc::new(move |old, new| {
-                let _ = serial_tx.send((generation, Event::Serial { old: old.into(), new: new.into() }));
+                let _ = serial_tx.send((
+                    generation,
+                    Event::Serial {
+                        old: old.into(),
+                        new: new.into(),
+                    },
+                ));
             })),
-            wanted: Some(Arc::new(move |serial| !forgotten.lock().unwrap().contains(serial))),
+            wanted: Some(Arc::new(move |serial| {
+                !forgotten.lock().unwrap().contains(serial)
+            })),
         };
         st.status = Some(Status::WaitingForDevice);
         st.pipeline = Some(Pipeline::start(config, vcam, move |s| {
@@ -893,9 +1003,15 @@ impl Controller {
         // Without the lens list the server picks the lens by facing, at a size every phone has.
         params.camera_id = selected.map(|c| c.id.clone());
         match selected.and_then(|c| capture_mode(&st.settings, c)) {
-            Some(m) => (params.size, params.fps, params.high_speed) = (Some(m.size), m.fps, m.high_speed),
+            Some(m) => {
+                (params.size, params.fps, params.high_speed) = (Some(m.size), m.fps, m.high_speed)
+            }
             None => {
-                let size = if st.settings.tier() <= 720 { (1280, 720) } else { (1920, 1080) };
+                let size = if st.settings.tier() <= 720 {
+                    (1280, 720)
+                } else {
+                    (1920, 1080)
+                };
                 (params.size, params.fps) = (Some(size), 30);
             }
         }
@@ -930,7 +1046,11 @@ impl Controller {
             st.bitrate = 0;
         }
         if let Status::NoPicture { serial } = &status {
-            let model = st.devices.iter().find(|d| &d.serial == serial).and_then(|d| d.model.clone());
+            let model = st
+                .devices
+                .iter()
+                .find(|d| &d.serial == serial)
+                .and_then(|d| d.model.clone());
             if let (Some(model), Some(id)) = (model, st.running_camera.clone()) {
                 log::warn!("camera {id} on {model} sends no picture, hiding it");
                 st.settings.mark_broken(&model, &id);
@@ -962,7 +1082,10 @@ impl Controller {
         if generation != st.generation {
             return;
         }
-        let id = st.wifi_ids.remove(old).or_else(|| wifi::mdns_name(old).map(str::to_string));
+        let id = st
+            .wifi_ids
+            .remove(old)
+            .or_else(|| wifi::mdns_name(old).map(str::to_string));
         if let Some(id) = id {
             st.wifi_ids.insert(new.to_string(), id);
         }
@@ -996,18 +1119,23 @@ impl Controller {
     pub fn update_settings(&self, patch: serde_json::Value) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock().unwrap();
         let mut st = self.state.lock().unwrap();
-        let patch = patch.as_object().ok_or("settings patch must be an object")?;
+        let patch = patch
+            .as_object()
+            .ok_or("settings patch must be an object")?;
         let mut new = settings_with_patch(&st.settings, patch, &self.audio_bus)?;
         let usable = usable_cameras(&st, &self.forgotten.lock().unwrap());
         let mode = |s: &Settings| selected_camera(s, &usable).and_then(|c| capture_mode(s, c));
         let old = &st.settings;
         let new_mode = mode(&new);
-        let picture = new_mode.map(|m| m.size).unwrap_or_else(|| new.capture_target());
+        let picture = new_mode
+            .map(|m| m.size)
+            .unwrap_or_else(|| new.capture_target());
         follow_crop(old, &mut new, patch.contains_key("crop"), picture);
         let camera_changed = old.facing != new.facing
             || old.camera_id != new.camera_id
             || mode(old) != new_mode
             || old.bitrate() != new.bitrate()
+            || old.data_saver != new.data_saver
             || (old.vcam_width, old.vcam_height) != (new.vcam_width, new.vcam_height);
         let reopen_mic = st.mic_on && old.mic_device != new.mic_device;
         let restart = (st.camera_on && camera_changed)
@@ -1042,7 +1170,9 @@ impl Controller {
     pub fn set_torch(&self, on: bool) -> Result<(), String> {
         let mut st = self.state.lock().unwrap();
         let pipeline = st.camera_pipeline().ok_or("camera is off")?;
-        pipeline.send_control(ControlMessage::SetTorch(on)).map_err(|e| e.to_string())?;
+        pipeline
+            .send_control(ControlMessage::SetTorch(on))
+            .map_err(|e| e.to_string())?;
         st.torch = on;
         self.publish(&mut st);
         Ok(())
@@ -1064,13 +1194,20 @@ impl Controller {
             Some((step, at)) if at.elapsed() < ZOOM_RESYNC => step,
             _ => zoom::step_of(st.zoom),
         };
-        let (lo, hi) = st.zoom_range.map(zoom::step_range).unwrap_or((i32::MIN, i32::MAX));
+        let (lo, hi) = st
+            .zoom_range
+            .map(zoom::step_range)
+            .unwrap_or((i32::MIN, i32::MAX));
         let target = target_step(current).clamp(lo, hi);
         if target == current {
             return Ok(());
         }
         let pipeline = st.camera_pipeline().ok_or("camera is off")?;
-        let msg = if target > current { ControlMessage::ZoomIn } else { ControlMessage::ZoomOut };
+        let msg = if target > current {
+            ControlMessage::ZoomIn
+        } else {
+            ControlMessage::ZoomOut
+        };
         for _ in 0..(target - current).abs() {
             pipeline.send_control(msg).map_err(|e| e.to_string())?;
         }
@@ -1087,7 +1224,12 @@ impl Controller {
     /// Lists the active phone's hidden lenses again, to pick them by hand.
     pub fn show_hidden_lenses(&self) {
         let mut st = self.state.lock().unwrap();
-        let Some(model) = st.active(&self.forgotten.lock().unwrap()).and_then(|d| d.model.clone()) else { return };
+        let Some(model) = st
+            .active(&self.forgotten.lock().unwrap())
+            .and_then(|d| d.model.clone())
+        else {
+            return;
+        };
         if st.settings.clear_broken(&model) {
             log::info!("hidden lenses of {model} are shown again");
             self.save(&st.settings);
@@ -1150,7 +1292,11 @@ impl Controller {
 
     #[cfg(target_os = "linux")]
     fn change_camera_registration(&self, on: bool) -> Result<(), String> {
-        if on { vcam::install() } else { Err("not supported on Linux".into()) }
+        if on {
+            vcam::install()
+        } else {
+            Err("not supported on Linux".into())
+        }
     }
 
     /// Linux: the user may have loaded v4l2loopback in a terminal since the app started; the
@@ -1200,16 +1346,32 @@ impl Controller {
         }
         let mut st = self.state.lock().unwrap();
         if devices != st.devices {
-            let list: Vec<String> = devices.iter().map(|d| format!("{} {}", d.serial, d.state)).collect();
-            log::info!("phones: {}", if list.is_empty() { "none".into() } else { list.join(", ") });
+            let list: Vec<String> = devices
+                .iter()
+                .map(|d| format!("{} {}", d.serial, d.state))
+                .collect();
+            log::info!(
+                "phones: {}",
+                if list.is_empty() {
+                    "none".into()
+                } else {
+                    list.join(", ")
+                }
+            );
         }
-        let DeviceChanges { was_ready, was_plain_usb_fallback, plain_probes } =
-            st.reconcile_device_list(devices, &self.forgotten.lock().unwrap(), Instant::now());
+        let DeviceChanges {
+            was_ready,
+            was_plain_usb_fallback,
+            plain_probes,
+        } = st.reconcile_device_list(devices, &self.forgotten.lock().unwrap(), Instant::now());
         for (serial, transport_id) in plain_probes {
             let (c, adb) = (self.clone(), adb.clone());
             std::thread::spawn(move || c.probe_plain_hw(&adb, &serial, transport_id));
         }
-        let now_ready = st.active(&self.forgotten.lock().unwrap()).filter(|d| d.is_ready()).cloned();
+        let now_ready = st
+            .active(&self.forgotten.lock().unwrap())
+            .filter(|d| d.is_ready())
+            .cloned();
         if was_plain_usb_fallback
             && let Some(d) = now_ready.as_ref().filter(|d| !d.is_wifi())
             && promote_plain_pick_to_usb(&mut st, &d.serial)
@@ -1231,8 +1393,11 @@ impl Controller {
         if let Some(p) = st.pipeline.as_ref() {
             let stats = p.stats();
             let streaming = matches!(st.status, Some(Status::Streaming { .. }));
-            (st.fps, st.bitrate, st.lag_ms) =
-                if streaming { (stats.fps, stats.bitrate, stats.lag_ms) } else { (0.0, 0, None) };
+            (st.fps, st.bitrate, st.lag_ms) = if streaming {
+                (stats.fps, stats.bitrate, stats.lag_ms)
+            } else {
+                (0.0, 0, None)
+            };
         }
         let auto_start = should_auto_start(was_ready, now_ready.as_ref(), &st);
         // If the picked phone's preferred transport came back while a live session is still
@@ -1267,7 +1432,9 @@ impl Controller {
     fn handle_mic_loss(&self) {
         let _lifecycle = self.lifecycle.lock().unwrap();
         let mut st = self.state.lock().unwrap();
-        if st.mic_on && let Some(name) = st.vmic.as_ref().and_then(VirtualMic::lost) {
+        if st.mic_on
+            && let Some(name) = st.vmic.as_ref().and_then(VirtualMic::lost)
+        {
             st.last_vmic_error = Some(format!("virtual microphone disconnected: {name}"));
             self.stop_mic(&mut st, AudioStatus::DeviceLost { name });
             st.mic_devices = vmic::devices();
@@ -1286,14 +1453,20 @@ impl Controller {
     /// Now and then, connects remembered Wi-Fi phones that are on the network but not connected.
     /// Paired phones are found by their mDNS name, so a new address does not matter.
     fn auto_connect(self: &Arc<Self>, st: &mut State, adb: &Adb) {
-        if st.auto_connecting || st.next_auto_connect.is_some_and(|next| Instant::now() < next) {
+        if st.auto_connecting
+            || st
+                .next_auto_connect
+                .is_some_and(|next| Instant::now() < next)
+        {
             return;
         }
         let missing: Vec<String> = st
             .settings
             .wifi_phones
             .iter()
-            .filter(|p| connected_serial(st, p).is_none() && !st.devices.iter().any(|d| d.serial == p.id))
+            .filter(|p| {
+                connected_serial(st, p).is_none() && !st.devices.iter().any(|d| d.serial == p.id)
+            })
             .map(|p| p.id.clone())
             .collect();
         if missing.is_empty() {
@@ -1312,11 +1485,14 @@ impl Controller {
             };
             let connected: Vec<(String, String)> = missing
                 .iter()
-                .filter_map(|id| connect_known(&adb, id, &services).map(|serial| (serial, id.clone())))
+                .filter_map(|id| {
+                    connect_known(&adb, id, &services).map(|serial| (serial, id.clone()))
+                })
                 .collect();
             let all_connected = connected.len() == missing.len();
             let mut st = c.state.lock().unwrap();
-            let (unwanted, auto_start) = record_auto_connections(&mut st, &c.forgotten.lock().unwrap(), connected);
+            let (unwanted, auto_start) =
+                record_auto_connections(&mut st, &c.forgotten.lock().unwrap(), connected);
             st.auto_connecting = false;
             // A device event or manual action during this attempt already reset the schedule.
             let reset_during_attempt = st.next_auto_connect.is_some();
@@ -1324,7 +1500,8 @@ impl Controller {
                 if all_connected {
                     st.auto_connect_failures = 0;
                 }
-                st.next_auto_connect = Some(Instant::now() + auto_connect_delay(st.auto_connect_failures));
+                st.next_auto_connect =
+                    Some(Instant::now() + auto_connect_delay(st.auto_connect_failures));
                 if !all_connected {
                     st.auto_connect_failures = st.auto_connect_failures.saturating_add(1);
                 }
@@ -1343,21 +1520,40 @@ impl Controller {
     }
 
     fn retry_auto_connect(&self) {
-        self.state.lock().unwrap().reset_auto_connect(Instant::now());
+        self.state
+            .lock()
+            .unwrap()
+            .reset_auto_connect(Instant::now());
         self.kick_device_watch();
     }
 
     fn adb(&self) -> Result<Adb, String> {
-        self.adb.clone().ok_or_else(|| adb_missing_message(platform::OS, None))
+        self.adb
+            .clone()
+            .ok_or_else(|| adb_missing_message(platform::OS, None))
     }
 
     /// Picks the phone to use (`None`: the first ready one, USB first). A Wi-Fi phone is stored
     /// by its id, so the choice holds when its address changes.
     pub fn select_phone(&self, serial: Option<String>) {
-        let probed_hw = serial.as_deref().filter(|s| wifi::is_plain(s)).and_then(|s| {
-            let cached = self.state.lock().unwrap().plain_hw.get(s).and_then(PlainIdentity::hw).map(str::to_string);
-            cached.or_else(|| self.adb.as_ref().and_then(|adb| adb.hw_serial(s, wifi::QUICK_TIMEOUT)))
-        });
+        let probed_hw = serial
+            .as_deref()
+            .filter(|s| wifi::is_plain(s))
+            .and_then(|s| {
+                let cached = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .plain_hw
+                    .get(s)
+                    .and_then(PlainIdentity::hw)
+                    .map(str::to_string);
+                cached.or_else(|| {
+                    self.adb
+                        .as_ref()
+                        .and_then(|adb| adb.hw_serial(s, wifi::QUICK_TIMEOUT))
+                })
+            });
         let restart = {
             let mut st = self.state.lock().unwrap();
             let (changed, target, expected_hw) = {
@@ -1372,7 +1568,8 @@ impl Controller {
             self.publish(&mut st);
             // A picked phone the pipeline is on already (found automatically) needs no restart;
             // one it is not on does, even when picked again, so a click brings it back.
-            let on_it = target.is_some() && st.status.as_ref().and_then(status_serial) == target.as_deref();
+            let on_it =
+                target.is_some() && st.status.as_ref().and_then(status_serial) == target.as_deref();
             st.wants_stream() && if target.is_some() { !on_it } else { changed }
         };
         if restart {
@@ -1400,7 +1597,13 @@ impl Controller {
     pub fn wifi_qr_wait(&self) -> Result<String, String> {
         let adb = self.adb()?;
         let (id, pairing) = self.qr.lock().unwrap().clone().ok_or("cancelled")?;
-        let current = || self.qr.lock().unwrap().as_ref().is_some_and(|(i, _)| *i == id);
+        let current = || {
+            self.qr
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|(i, _)| *i == id)
+        };
         let until = Instant::now() + QR_WAIT;
         loop {
             if !current() {
@@ -1415,7 +1618,9 @@ impl Controller {
                 .into_iter()
                 .find(|s| s.kind == MdnsKind::Pairing && s.name == pairing.name);
             if let Some(service) = found {
-                let guid = adb.pair(&service.address, &pairing.password).map_err(|e| e.to_string());
+                let guid = adb
+                    .pair(&service.address, &pairing.password)
+                    .map_err(|e| e.to_string());
                 if current() {
                     *self.qr.lock().unwrap() = None;
                 }
@@ -1437,9 +1642,13 @@ impl Controller {
             Some(a) => a.to_string(),
             None => find_pairing_phone(&adb).ok_or("noPairingPhone")?,
         };
-        let (address, guid) =
-            self.try_addresses(&adb, &address, MdnsKind::Pairing, |a| adb.pair_within(a, &code, PAIR_TIMEOUT))?;
-        let ip = address.rsplit_once(':').map_or(address.as_str(), |(ip, _)| ip).to_string();
+        let (address, guid) = self.try_addresses(&adb, &address, MdnsKind::Pairing, |a| {
+            adb.pair_within(a, &code, PAIR_TIMEOUT)
+        })?;
+        let ip = address
+            .rsplit_once(':')
+            .map_or(address.as_str(), |(ip, _)| ip)
+            .to_string();
         self.finish_pairing(&adb, guid, &ip)
     }
 
@@ -1453,13 +1662,20 @@ impl Controller {
         let until = Instant::now() + PAIRED_CONNECT_WAIT;
         let serial = loop {
             let devices = adb.devices().unwrap_or_default();
-            let by_mdns = devices.iter().find(|d| d.is_ready() && guid.is_some() && wifi::mdns_name(&d.serial) == guid.as_deref());
+            let by_mdns = devices.iter().find(|d| {
+                d.is_ready() && guid.is_some() && wifi::mdns_name(&d.serial) == guid.as_deref()
+            });
             if let Some(d) = by_mdns {
                 break d.serial.clone();
             }
-            let service = adb.mdns_services().unwrap_or_default().into_iter().find(|s| {
-                s.kind == MdnsKind::Connect && guid.as_ref().map_or(s.ip() == ip, |g| &s.name == g)
-            });
+            let service = adb
+                .mdns_services()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|s| {
+                    s.kind == MdnsKind::Connect
+                        && guid.as_ref().map_or(s.ip() == ip, |g| &s.name == g)
+                });
             if let Some(s) = service
                 && adb.connect(&s.address).is_ok()
             {
@@ -1495,12 +1711,9 @@ impl Controller {
             .inspect_err(|_| self.retry_auto_connect())?;
         // A paired phone is remembered by its mDNS name when the network lets us see it, or by
         // the name it was just paired under at this IP (a VPN on the phone hides it from mDNS).
-        let paired_name = self
-            .paired
-            .lock()
-            .unwrap()
-            .clone()
-            .and_then(|(name, ip)| name.filter(|_| address.rsplit_once(':').is_some_and(|(a, _)| a == ip)));
+        let paired_name = self.paired.lock().unwrap().clone().and_then(|(name, ip)| {
+            name.filter(|_| address.rsplit_once(':').is_some_and(|(a, _)| a == ip))
+        });
         let id = adb
             .mdns_services()
             .unwrap_or_default()
@@ -1509,9 +1722,21 @@ impl Controller {
             .map(|s| s.name)
             .or(paired_name)
             .unwrap_or_else(|| address.clone());
-        let usb_serial = wifi::is_plain(&id).then(|| adb.hw_serial(&address, wifi::QUICK_TIMEOUT)).flatten();
-        let transport_id = wifi::is_plain(&id).then(|| live_transport_id(&adb, &address)).flatten();
-        self.use_wifi_phone(&address, &id, WifiConnectInfo { usb_serial, transport_id, ..Default::default() });
+        let usb_serial = wifi::is_plain(&id)
+            .then(|| adb.hw_serial(&address, wifi::QUICK_TIMEOUT))
+            .flatten();
+        let transport_id = wifi::is_plain(&id)
+            .then(|| live_transport_id(&adb, &address))
+            .flatten();
+        self.use_wifi_phone(
+            &address,
+            &id,
+            WifiConnectInfo {
+                usb_serial,
+                transport_id,
+                ..Default::default()
+            },
+        );
         Ok(address)
     }
 
@@ -1548,7 +1773,9 @@ impl Controller {
             .mdns_services_within(wifi::QUICK_TIMEOUT)
             .unwrap_or_default()
             .into_iter()
-            .filter(|s| s.kind == kind && s.address.rsplit_once(':').is_some_and(|(_, p)| p == port))
+            .filter(|s| {
+                s.kind == kind && s.address.rsplit_once(':').is_some_and(|(_, p)| p == port)
+            })
             .map(|s| s.ip().to_string())
             .collect();
         let paired = self.paired.lock().unwrap().clone();
@@ -1557,7 +1784,11 @@ impl Controller {
         }
         let usb: Vec<String> = {
             let st = self.state.lock().unwrap();
-            st.devices.iter().filter(|d| d.is_ready() && !d.is_wifi()).map(|d| d.serial.clone()).collect()
+            st.devices
+                .iter()
+                .filter(|d| d.is_ready() && !d.is_wifi())
+                .map(|d| d.serial.clone())
+                .collect()
         };
         let usb: Vec<&str> = usb.iter().map(String::as_str).collect();
         let guid = paired.as_ref().and_then(|(g, _)| g.as_deref());
@@ -1580,9 +1811,15 @@ impl Controller {
         let (serial, name) = {
             let st = self.state.lock().unwrap();
             let usb = st.devices.iter().filter(|d| d.is_ready() && !d.is_wifi());
-            let chosen = usb.clone().find(|d| st.settings.phone.as_ref() == Some(&d.serial)).or(usb.clone().next());
+            let chosen = usb
+                .clone()
+                .find(|d| st.settings.phone.as_ref() == Some(&d.serial))
+                .or(usb.clone().next());
             let d = chosen.ok_or("noUsbPhone")?;
-            (d.serial.clone(), st.phones.get(&d.serial).and_then(|p| p.name.clone()))
+            (
+                d.serial.clone(),
+                st.phones.get(&d.serial).and_then(|p| p.name.clone()),
+            )
         };
         let address = wifi::switch_from_cable(&adb, &serial).map_err(|e| match e {
             wifi::SwitchError::NoWifi => "phoneNotOnWifi".to_string(),
@@ -1592,7 +1829,12 @@ impl Controller {
         self.use_wifi_phone(
             &address,
             &address,
-            WifiConnectInfo { name, usb_serial: Some(serial), transport_id, from_cable: true },
+            WifiConnectInfo {
+                name,
+                usb_serial: Some(serial),
+                transport_id,
+                from_cable: true,
+            },
         );
         Ok(address)
     }
@@ -1605,7 +1847,11 @@ impl Controller {
                 let mut forgotten = self.forgotten.lock().unwrap();
                 let was_ready = st.active(&forgotten).is_some_and(Device::is_ready);
                 let pinned = apply_wifi_phone(&mut st, &mut forgotten, serial, id, info);
-                let auto_start = should_auto_start(was_ready, st.active(&forgotten).filter(|d| d.is_ready()), &st);
+                let auto_start = should_auto_start(
+                    was_ready,
+                    st.active(&forgotten).filter(|d| d.is_ready()),
+                    &st,
+                );
                 (pinned, auto_start)
             };
             st.reset_auto_connect(Instant::now());
@@ -1615,7 +1861,10 @@ impl Controller {
             }
             self.save(&st.settings);
             self.publish(&mut st);
-            (auto_start, st.wants_stream() && st.status.as_ref().and_then(status_serial) != Some(serial))
+            (
+                auto_start,
+                st.wants_stream() && st.status.as_ref().and_then(status_serial) != Some(serial),
+            )
         };
         if auto_start {
             self.set_camera_on(true);
@@ -1632,11 +1881,18 @@ impl Controller {
         let (live_tid, live_hw) = if wifi::is_plain(id) {
             let needs_hw = matches!(
                 self.state.lock().unwrap().plain_hw.get(id),
-                Some(PlainIdentity::Hardware { transport_id: None, .. })
+                Some(PlainIdentity::Hardware {
+                    transport_id: None,
+                    ..
+                })
             );
             let live_tid = self.adb.as_ref().and_then(|adb| live_transport_id(adb, id));
             let live_hw = needs_hw
-                .then(|| self.adb.as_ref().and_then(|adb| adb.hw_serial(id, wifi::QUICK_TIMEOUT)))
+                .then(|| {
+                    self.adb
+                        .as_ref()
+                        .and_then(|adb| adb.hw_serial(id, wifi::QUICK_TIMEOUT))
+                })
                 .flatten();
             (live_tid, live_hw)
         } else {
@@ -1645,7 +1901,12 @@ impl Controller {
         let listed = {
             let _lifecycle = self.lifecycle.lock().unwrap();
             let mut st = self.state.lock().unwrap();
-            invalidate_stale_plain_before_forget(&mut st, id, live_tid.as_deref(), live_hw.as_deref());
+            invalidate_stale_plain_before_forget(
+                &mut st,
+                id,
+                live_tid.as_deref(),
+                live_hw.as_deref(),
+            );
             let (listed, stop_stream) = {
                 let mut forgotten = self.forgotten.lock().unwrap();
                 apply_wifi_forget(&mut st, &mut forgotten, id)
@@ -1679,11 +1940,24 @@ impl Controller {
             .shell(serial, "echo $(getprop ro.product.manufacturer) $(getprop ro.product.marketname) $(getprop ro.product.model)")
             .ok()
             .map(|s| pretty_name(&s));
-        let android = adb.shell(serial, "getprop ro.build.version.release").ok().map(|s| s.trim().to_string());
-        let sdk = adb.shell(serial, "getprop ro.build.version.sdk").ok().and_then(|s| s.trim().parse().ok());
-        let mut info = PhoneInfo { name, android, sdk, cameras: Vec::new() };
+        let android = adb
+            .shell(serial, "getprop ro.build.version.release")
+            .ok()
+            .map(|s| s.trim().to_string());
+        let sdk = adb
+            .shell(serial, "getprop ro.build.version.sdk")
+            .ok()
+            .and_then(|s| s.trim().parse().ok());
+        let mut info = PhoneInfo {
+            name,
+            android,
+            sdk,
+            cameras: Vec::new(),
+        };
         if let (Ok(file), false) = (&self.server_file, info.too_old()) {
-            info.cameras = server::list_cameras(adb, serial, file).map(|out| cameras::parse_camera_list(&out)).unwrap_or_default();
+            info.cameras = server::list_cameras(adb, serial, file)
+                .map(|out| cameras::parse_camera_list(&out))
+                .unwrap_or_default();
         }
         log::info!(
             "{serial}: {:?}, Android {} (API {}), {} cameras",
@@ -1722,7 +1996,11 @@ impl Controller {
     }
 }
 
-fn wait_for_reconcile(rx: &Receiver<DeviceEvent>, devices_cache: &mut Vec<Device>, interval: Duration) -> bool {
+fn wait_for_reconcile(
+    rx: &Receiver<DeviceEvent>,
+    devices_cache: &mut Vec<Device>,
+    interval: Duration,
+) -> bool {
     match rx.recv_timeout(interval) {
         Ok(DeviceEvent::Devices(devices)) => *devices_cache = devices,
         Ok(DeviceEvent::Kick) => {}
@@ -1758,7 +2036,9 @@ fn settings_with_patch(
     for (key, value) in patch {
         fields[key] = value.clone();
     }
-    let new = serde_json::from_value::<Settings>(fields).map_err(|e| e.to_string())?.sanitized();
+    let new = serde_json::from_value::<Settings>(fields)
+        .map_err(|e| e.to_string())?
+        .sanitized();
     if new.mic_gain != current.mic_gain {
         bus.set_gain(new.mic_gain);
     }
@@ -1769,7 +2049,10 @@ fn settings_with_patch(
 enum PreparedVcam<V> {
     None,
     Reused(V),
-    Created { vcam: V, size_changed: Option<(u32, u32)> },
+    Created {
+        vcam: V,
+        size_changed: Option<(u32, u32)>,
+    },
     Failed(String),
 }
 
@@ -1872,15 +2155,22 @@ impl State {
         self.next_auto_connect = Some(now);
     }
 
-    fn reconcile_device_list(&mut self, devices: &[Device], forgotten: &Forgotten, now: Instant) -> DeviceChanges {
+    fn reconcile_device_list(
+        &mut self,
+        devices: &[Device],
+        forgotten: &Forgotten,
+        now: Instant,
+    ) -> DeviceChanges {
         let previous = self.active(forgotten);
         let was_ready = previous.is_some_and(Device::is_ready);
         let was_plain_usb_fallback = previous
             .filter(|d| d.is_ready() && !d.is_wifi())
             .is_some_and(|d| is_plain_pick_for_usb(&self.settings, &d.serial));
-        self.phones.retain(|serial, _| devices.iter().any(|d| &d.serial == serial && d.is_ready()));
+        self.phones
+            .retain(|serial, _| devices.iter().any(|d| &d.serial == serial && d.is_ready()));
         // Kept while the phone is off the network, so it is known again when it comes back.
-        self.wifi_ids.retain(|_, id| self.settings.wifi_phones.iter().any(|p| &p.id == id));
+        self.wifi_ids
+            .retain(|_, id| self.settings.wifi_phones.iter().any(|p| &p.id == id));
         retain_plain_hw(&mut self.plain_hw, &mut self.plain_switch_grace, devices);
         if devices != self.devices {
             self.reset_auto_connect(now);
@@ -1897,7 +2187,11 @@ impl State {
                 plain_probes.push((d.serial.clone(), d.transport_id.clone()));
             }
         }
-        DeviceChanges { was_ready, was_plain_usb_fallback, plain_probes }
+        DeviceChanges {
+            was_ready,
+            was_plain_usb_fallback,
+            plain_probes,
+        }
     }
 
     fn wants_stream(&self) -> bool {
@@ -1909,7 +2203,9 @@ impl State {
     }
 
     fn selected_mic(&self) -> Option<&MicDevice> {
-        self.settings.mic_device.as_ref()
+        self.settings
+            .mic_device
+            .as_ref()
             .and_then(|id| self.mic_devices.iter().find(|d| &d.id == id))
             .or_else(|| vmic::preferred(&self.mic_devices))
     }
@@ -1918,7 +2214,12 @@ impl State {
         MicView {
             supported: vmic::supported(),
             status: self.mic_status.clone(),
-            device: self.vmic.as_ref().map(VirtualMic::device).or_else(|| self.selected_mic()).cloned(),
+            device: self
+                .vmic
+                .as_ref()
+                .map(VirtualMic::device)
+                .or_else(|| self.selected_mic())
+                .cloned(),
             devices: self.mic_devices.clone(),
             backend: self.vmic.as_ref().map(VirtualMic::backend),
             install: self.mic_install.clone(),
@@ -2030,9 +2331,21 @@ fn apply_select_phone(
     if let Some(k) = key.as_deref()
         && wifi::is_plain(k)
     {
-        let actual_hw = probed_hw.or_else(|| st.plain_hw.get(k).and_then(PlainIdentity::hw).map(str::to_string));
-        let transport_id = st.devices.iter().find(|d| d.serial == k && d.is_ready()).and_then(|d| d.transport_id.clone());
-        st.plain_hw.insert(k.to_string(), PlainIdentity::from_parts(actual_hw.clone(), transport_id));
+        let actual_hw = probed_hw.or_else(|| {
+            st.plain_hw
+                .get(k)
+                .and_then(PlainIdentity::hw)
+                .map(str::to_string)
+        });
+        let transport_id = st
+            .devices
+            .iter()
+            .find(|d| d.serial == k && d.is_ready())
+            .and_then(|d| d.transport_id.clone());
+        st.plain_hw.insert(
+            k.to_string(),
+            PlainIdentity::from_parts(actual_hw.clone(), transport_id),
+        );
         if let Some(w) = st.settings.wifi_phones.iter_mut().find(|p| p.id == k)
             && w.usb_serial != actual_hw
         {
@@ -2052,7 +2365,12 @@ fn apply_select_phone(
                     .and_then(|k| st.settings.wifi_phones.iter().find(|p| p.id == k))
                     .and_then(|p| p.name.clone())
             })
-            .or_else(|| st.devices.iter().find(|d| d.serial == s).and_then(|d| d.model.clone()))
+            .or_else(|| {
+                st.devices
+                    .iter()
+                    .find(|d| d.serial == s)
+                    .and_then(|d| d.model.clone())
+            })
     });
     if let (Some(key), Some(serial)) = (&key, serial) {
         // Picking a forgotten phone that adb connected by itself takes it back.
@@ -2062,8 +2380,16 @@ fn apply_select_phone(
     }
     let changed = st.settings.phone != key;
     st.settings.phone = key;
-    st.settings.phone_name = if st.settings.phone.is_some() { name } else { None };
-    st.settings.phone_hw = if st.settings.phone.is_some() { picked_hw } else { None };
+    st.settings.phone_name = if st.settings.phone.is_some() {
+        name
+    } else {
+        None
+    };
+    st.settings.phone_hw = if st.settings.phone.is_some() {
+        picked_hw
+    } else {
+        None
+    };
     let (target, expected_hw) = st.picked_target(forgotten);
     (changed, target, expected_hw)
 }
@@ -2078,7 +2404,12 @@ fn apply_wifi_phone(
     id: &str,
     info: WifiConnectInfo,
 ) -> bool {
-    let WifiConnectInfo { name, usb_serial, transport_id, from_cable } = info;
+    let WifiConnectInfo {
+        name,
+        usb_serial,
+        transport_id,
+        from_cable,
+    } = info;
     forgotten.remove(serial);
     forgotten.remove(id);
     forgotten.remove(&wifi::mdns_serial(id));
@@ -2093,16 +2424,33 @@ fn apply_wifi_phone(
             w.usb_serial = usb_serial.clone();
             w.name = None;
         }
-        st.plain_hw.insert(serial.to_string(), PlainIdentity::from_parts(usb_serial.clone(), transport_id));
+        st.plain_hw.insert(
+            serial.to_string(),
+            PlainIdentity::from_parts(usb_serial.clone(), transport_id),
+        );
         if from_cable {
             st.plain_switch_grace.insert(id.to_string(), Instant::now());
         }
     }
-    st.settings.remember_wifi_phone(id, name.clone(), usb_serial.clone());
-    let pin = should_pin_wifi(&st.settings, from_cable, &st.devices, &st.wifi_ids, |s| !forgotten.contains(s), serial, id);
+    st.settings
+        .remember_wifi_phone(id, name.clone(), usb_serial.clone());
+    let pin = should_pin_wifi(
+        &st.settings,
+        from_cable,
+        &st.devices,
+        &st.wifi_ids,
+        |s| !forgotten.contains(s),
+        serial,
+        id,
+    );
     if pin {
-        let phone_name =
-            name.or_else(|| st.settings.wifi_phones.iter().find(|p| p.id == id).and_then(|p| p.name.clone()));
+        let phone_name = name.or_else(|| {
+            st.settings
+                .wifi_phones
+                .iter()
+                .find(|p| p.id == id)
+                .and_then(|p| p.name.clone())
+        });
         st.settings.phone = Some(id.to_string());
         st.settings.phone_name = phone_name;
         st.settings.phone_hw = wifi::is_plain(id).then_some(usb_serial).flatten();
@@ -2112,9 +2460,11 @@ fn apply_wifi_phone(
 
 /// Reads the live ADB `transport_id` for a ready device serial.
 fn live_transport_id(adb: &Adb, serial: &str) -> Option<String> {
-    adb.devices()
-        .ok()
-        .and_then(|list| list.into_iter().find(|d| d.serial == serial && d.is_ready()).and_then(|d| d.transport_id))
+    adb.devices().ok().and_then(|list| {
+        list.into_iter()
+            .find(|d| d.serial == serial && d.is_ready())
+            .and_then(|d| d.transport_id)
+    })
 }
 
 /// Delay before retrying a failed `getprop ro.serialno` probe on a live plain-TCP transport.
@@ -2129,26 +2479,28 @@ fn retain_plain_hw(
     devices: &[Device],
 ) {
     plain_switch_grace.retain(|_, at| at.elapsed() < PLAIN_SWITCH_GRACE);
-    plain_hw.retain(|serial, id| match devices.iter().find(|d| &d.serial == serial && d.is_ready()) {
-        Some(d) => {
-            if let PlainIdentity::Unknown { probed_at, .. } = id
-                && probed_at.elapsed() >= PLAIN_PROBE_RETRY
-            {
-                return false;
-            }
-            if let PlainIdentity::Hardware { transport_id, .. } = id
-                && transport_id.is_none()
-                && d.transport_id.is_some()
-            {
-                if plain_switch_grace.contains_key(serial) {
-                    *transport_id = d.transport_id.clone();
-                    return true;
+    plain_hw.retain(|serial, id| {
+        match devices.iter().find(|d| &d.serial == serial && d.is_ready()) {
+            Some(d) => {
+                if let PlainIdentity::Unknown { probed_at, .. } = id
+                    && probed_at.elapsed() >= PLAIN_PROBE_RETRY
+                {
+                    return false;
                 }
-                return false;
+                if let PlainIdentity::Hardware { transport_id, .. } = id
+                    && transport_id.is_none()
+                    && d.transport_id.is_some()
+                {
+                    if plain_switch_grace.contains_key(serial) {
+                        *transport_id = d.transport_id.clone();
+                        return true;
+                    }
+                    return false;
+                }
+                id.matches_live(d)
             }
-            id.matches_live(d)
+            None => plain_switch_grace.contains_key(serial),
         }
-        None => plain_switch_grace.contains_key(serial),
     });
 }
 
@@ -2165,7 +2517,11 @@ fn apply_plain_hw_probe(
     transport_id: Option<String>,
 ) -> bool {
     st.probing_plain.retain(|s| s != serial);
-    let Some(live) = st.devices.iter().find(|d| d.serial == serial && d.is_ready()) else {
+    let Some(live) = st
+        .devices
+        .iter()
+        .find(|d| d.serial == serial && d.is_ready())
+    else {
         return false;
     };
     if transport_id.is_some() && live.transport_id != transport_id {
@@ -2174,7 +2530,10 @@ fn apply_plain_hw_probe(
     let was_ready = st.active(forgotten).is_some_and(Device::is_ready);
     let identity = match hw.clone() {
         Some(hw) => PlainIdentity::Hardware { hw, transport_id },
-        None => PlainIdentity::Unknown { transport_id, probed_at: Instant::now() },
+        None => PlainIdentity::Unknown {
+            transport_id,
+            probed_at: Instant::now(),
+        },
     };
     st.plain_hw.insert(serial.to_string(), identity);
     let actively_on_serial = matches!(
@@ -2182,7 +2541,10 @@ fn apply_plain_hw_probe(
         Some(Status::Connecting { serial: s } | Status::Streaming { serial: s, .. } | Status::Listening { serial: s, .. } | Status::NoPicture { serial: s })
             if s == serial
     );
-    if actively_on_serial && st.last_stream_serial.as_deref() == Some(serial) && st.last_stream_hw.is_none() {
+    if actively_on_serial
+        && st.last_stream_serial.as_deref() == Some(serial)
+        && st.last_stream_hw.is_none()
+    {
         st.last_stream_hw = hw;
     }
     let now_ready = st.active(forgotten).filter(|d| d.is_ready()).cloned();
@@ -2190,7 +2552,11 @@ fn apply_plain_hw_probe(
 }
 
 /// Expected hardware serial (`ro.serialno`) for a plain-TCP (`ip:5555`) id, if remembered.
-fn expected_plain_hw<'a>(id: &str, wifi_phones: &'a [WifiPhone], phone_hw: Option<&'a str>) -> Option<&'a str> {
+fn expected_plain_hw<'a>(
+    id: &str,
+    wifi_phones: &'a [WifiPhone],
+    phone_hw: Option<&'a str>,
+) -> Option<&'a str> {
     wifi_phones
         .iter()
         .find(|p| p.id == id)
@@ -2202,7 +2568,11 @@ fn expected_plain_hw<'a>(id: &str, wifi_phones: &'a [WifiPhone], phone_hw: Optio
 /// expected handset (`Hardware { hw }` matching `expected_hw`, or an explicit in-session
 /// transport-bound pick when `ro.serialno` was unavailable). Never trusts an unverified IP after
 /// disconnect or restart.
-fn plain_verified(id: &str, expected_hw: Option<&str>, plain_hw: &HashMap<String, PlainIdentity>) -> bool {
+fn plain_verified(
+    id: &str,
+    expected_hw: Option<&str>,
+    plain_hw: &HashMap<String, PlainIdentity>,
+) -> bool {
     match (expected_hw, plain_hw.get(id)) {
         (Some(expected), Some(PlainIdentity::Hardware { hw, .. })) => hw == expected,
         (None, Some(PlainIdentity::SessionOnly(_))) => true,
@@ -2221,24 +2591,26 @@ fn is_unverified_plain(phone: &WifiPhone, plain_hw: &HashMap<String, PlainIdenti
 fn sync_phone_names(st: &mut State, forgotten: &Forgotten) -> bool {
     let mut changed = false;
     for d in st.devices.iter().filter(|d| d.is_ready()) {
-        let (Some(id), Some(name)) = (wifi_id_of(st, d), st.phones.get(&d.serial).and_then(|p| p.name.clone())) else {
+        let (Some(id), Some(name)) = (
+            wifi_id_of(st, d),
+            st.phones.get(&d.serial).and_then(|p| p.name.clone()),
+        ) else {
             continue;
         };
-        if let Some(p) = st
-            .settings
-            .wifi_phones
-            .iter_mut()
-            .find(|p| p.id == id && !is_unverified_plain(p, &st.plain_hw) && p.name.as_ref() != Some(&name))
-        {
+        if let Some(p) = st.settings.wifi_phones.iter_mut().find(|p| {
+            p.id == id && !is_unverified_plain(p, &st.plain_hw) && p.name.as_ref() != Some(&name)
+        }) {
             p.name = Some(name);
             changed = true;
         }
     }
     if st.settings.phone.is_some() {
-        let active_name = st
-            .active(forgotten)
-            .filter(|d| d.is_ready())
-            .and_then(|d| st.phones.get(&d.serial).and_then(|p| p.name.clone()).or_else(|| d.model.clone()));
+        let active_name = st.active(forgotten).filter(|d| d.is_ready()).and_then(|d| {
+            st.phones
+                .get(&d.serial)
+                .and_then(|p| p.name.clone())
+                .or_else(|| d.model.clone())
+        });
         if let Some(name) = active_name
             && st.settings.phone_name.as_ref() != Some(&name)
         {
@@ -2262,10 +2634,17 @@ fn invalidate_stale_plain_before_forget(
         return;
     }
     let stale = match st.plain_hw.get(id) {
-        Some(PlainIdentity::Hardware { transport_id: Some(tid), .. } | PlainIdentity::SessionOnly(tid)) => {
-            live_tid != Some(tid.as_str())
-        }
-        Some(PlainIdentity::Hardware { hw, transport_id: None }) => live_hw != Some(hw.as_str()),
+        Some(
+            PlainIdentity::Hardware {
+                transport_id: Some(tid),
+                ..
+            }
+            | PlainIdentity::SessionOnly(tid),
+        ) => live_tid != Some(tid.as_str()),
+        Some(PlainIdentity::Hardware {
+            hw,
+            transport_id: None,
+        }) => live_hw != Some(hw.as_str()),
         _ => false,
     };
     if stale {
@@ -2285,7 +2664,12 @@ fn apply_wifi_forget(st: &mut State, forgotten: &mut Forgotten, id: &str) -> (Ve
     }
     let unverified_plain = remembered.is_some_and(|p| is_unverified_plain(p, &st.plain_hw));
     if unverified_plain {
-        let phone_usb = st.settings.wifi_phones.iter().find(|p| p.id == id).and_then(|p| p.usb_serial.clone());
+        let phone_usb = st
+            .settings
+            .wifi_phones
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.usb_serial.clone());
         st.settings.wifi_phones.retain(|p| p.id != id);
         st.plain_switch_grace.remove(id);
         let serials: HashSet<String> = [id.to_string()].into();
@@ -2296,7 +2680,13 @@ fn apply_wifi_forget(st: &mut State, forgotten: &mut Forgotten, id: &str) -> (Ve
             _ => false,
         };
         let stop_stream = if same_last_stream {
-            should_stop_on_forget(st.wants_stream(), picked, st.status.as_ref(), st.last_stream_serial.as_deref(), &serials)
+            should_stop_on_forget(
+                st.wants_stream(),
+                picked,
+                st.status.as_ref(),
+                st.last_stream_serial.as_deref(),
+                &serials,
+            )
         } else {
             st.wants_stream() && picked
         };
@@ -2304,18 +2694,39 @@ fn apply_wifi_forget(st: &mut State, forgotten: &mut Forgotten, id: &str) -> (Ve
     }
 
     // Every serial it may have now or after coming back.
-    let mut serials: HashSet<String> =
-        st.devices.iter().filter(|d| wifi_id_of(st, d).as_deref() == Some(id)).map(|d| d.serial.clone()).collect();
-    serials.extend(st.wifi_ids.iter().filter(|(_, i)| *i == id).map(|(s, _)| s.clone()));
+    let mut serials: HashSet<String> = st
+        .devices
+        .iter()
+        .filter(|d| wifi_id_of(st, d).as_deref() == Some(id))
+        .map(|d| d.serial.clone())
+        .collect();
+    serials.extend(
+        st.wifi_ids
+            .iter()
+            .filter(|(_, i)| *i == id)
+            .map(|(s, _)| s.clone()),
+    );
     serials.insert(id.to_string());
     serials.insert(wifi::mdns_serial(id));
     st.wifi_ids.retain(|_, i| i != id);
     st.plain_hw.retain(|s, _| !matches_forgotten(s, &serials));
-    st.plain_switch_grace.retain(|s, _| !matches_forgotten(s, &serials));
+    st.plain_switch_grace
+        .retain(|s, _| !matches_forgotten(s, &serials));
     st.settings.forget_wifi_phone(id);
     let picked = clear_forgotten_pick(&mut st.settings, &serials);
-    let stop_stream = should_stop_on_forget(st.wants_stream(), picked, st.status.as_ref(), st.last_stream_serial.as_deref(), &serials);
-    let listed: Vec<String> = st.devices.iter().filter(|d| serials.contains(&d.serial)).map(|d| d.serial.clone()).collect();
+    let stop_stream = should_stop_on_forget(
+        st.wants_stream(),
+        picked,
+        st.status.as_ref(),
+        st.last_stream_serial.as_deref(),
+        &serials,
+    );
+    let listed: Vec<String> = st
+        .devices
+        .iter()
+        .filter(|d| serials.contains(&d.serial))
+        .map(|d| d.serial.clone())
+        .collect();
     forgotten.ids.insert(id.to_string());
     forgotten.serials.extend(serials);
     (listed, stop_stream)
@@ -2377,7 +2788,11 @@ fn matches_forgotten(s: &str, serials: &HashSet<String>) -> bool {
 
 /// Clears `settings.phone` (and `phone_name`/`phone_hw`) if it refers to one of `serials`.
 fn clear_forgotten_pick(settings: &mut Settings, serials: &HashSet<String>) -> bool {
-    if settings.phone.as_deref().is_some_and(|s| matches_forgotten(s, serials)) {
+    if settings
+        .phone
+        .as_deref()
+        .is_some_and(|s| matches_forgotten(s, serials))
+    {
         settings.phone = None;
         settings.phone_name = None;
         settings.phone_hw = None;
@@ -2400,7 +2815,10 @@ fn should_stop_on_forget(
     if !wants_stream {
         return false;
     }
-    let in_use = status.and_then(status_serial).or(last_stream_serial).is_some_and(|s| matches_forgotten(s, serials));
+    let in_use = status
+        .and_then(status_serial)
+        .or(last_stream_serial)
+        .is_some_and(|s| matches_forgotten(s, serials));
     picked || in_use
 }
 
@@ -2408,7 +2826,10 @@ fn should_stop_on_forget(
 /// transport (for example, streaming over Wi-Fi after the picked USB cable came back).
 /// Never restarts a live stream onto an unencrypted `ip:5555` address, which another handset
 /// could reuse after DHCP reassignment; switching to plain TCP happens only via explicit action.
-fn should_restart_for_picked_transport(picked_ready: Option<&str>, status: Option<&Status>) -> bool {
+fn should_restart_for_picked_transport(
+    picked_ready: Option<&str>,
+    status: Option<&Status>,
+) -> bool {
     match (picked_ready, status.and_then(status_serial)) {
         (Some(target), Some(live)) => live != target && !wifi::is_plain(target),
         _ => false,
@@ -2418,7 +2839,9 @@ fn should_restart_for_picked_transport(picked_ready: Option<&str>, status: Optio
 /// Whether `settings.phone` is a temporary plain-TCP (`ip:5555`) pick saved for this USB serial.
 fn is_plain_pick_for_usb(settings: &Settings, usb_serial: &str) -> bool {
     settings.phone.as_deref().is_some_and(|p| {
-        wifi::is_plain(p) && expected_plain_hw(p, &settings.wifi_phones, settings.phone_hw.as_deref()) == Some(usb_serial)
+        wifi::is_plain(p)
+            && expected_plain_hw(p, &settings.wifi_phones, settings.phone_hw.as_deref())
+                == Some(usb_serial)
     })
 }
 
@@ -2441,7 +2864,9 @@ fn wifi_id(d: &Device, wifi_ids: &HashMap<String, String>) -> Option<String> {
     if !d.is_wifi() {
         return None;
     }
-    let id = wifi::mdns_name(&d.serial).map(str::to_string).or_else(|| wifi_ids.get(&d.serial).cloned());
+    let id = wifi::mdns_name(&d.serial)
+        .map(str::to_string)
+        .or_else(|| wifi_ids.get(&d.serial).cloned());
     Some(id.unwrap_or_else(|| d.serial.clone()))
 }
 
@@ -2468,7 +2893,9 @@ fn same_physical_phone(
     let pick_is_wifi = wifi::is_wifi_id(phone);
     if pick_is_wifi && !d.is_wifi() {
         usb_phone_for(Some(key), &[d.serial.as_str()]).is_some()
-            || wifi_phones.iter().any(|p| p.id == key && p.usb_serial.as_deref() == Some(d.serial.as_str()))
+            || wifi_phones
+                .iter()
+                .any(|p| p.id == key && p.usb_serial.as_deref() == Some(d.serial.as_str()))
     } else if !pick_is_wifi && d.is_wifi() {
         wifi_id(d, wifi_ids).is_some_and(|id| usb_phone_for(Some(&id), &[phone]).is_some())
     } else {
@@ -2515,12 +2942,22 @@ fn match_picked<'a>(
     let usable: Vec<&Device> = devices.iter().filter(|d| wanted(&d.serial)).collect();
 
     let allow_exact = !is_plain_pick || plain_verified(key, expected_hw, plain.hw);
-    let allow_same = !(is_plain_pick && plain.grace.get(key).is_some_and(|at| at.elapsed() < PLAIN_SWITCH_GRACE));
+    let allow_same = !(is_plain_pick
+        && plain
+            .grace
+            .get(key)
+            .is_some_and(|at| at.elapsed() < PLAIN_SWITCH_GRACE));
 
     let find_in = |require_ready: bool| {
         let ok = |d: &&Device| !require_ready || d.is_ready();
-        (allow_exact.then(|| usable.iter().copied().find(|d| ok(d) && exact(d))).flatten())
-            .or_else(|| allow_same.then(|| usable.iter().copied().find(|d| ok(d) && same(d))).flatten())
+        (allow_exact
+            .then(|| usable.iter().copied().find(|d| ok(d) && exact(d)))
+            .flatten())
+        .or_else(|| {
+            allow_same
+                .then(|| usable.iter().copied().find(|d| ok(d) && same(d)))
+                .flatten()
+        })
     };
     find_in(true).or_else(|| (!ready_only).then(|| find_in(false)).flatten())
 }
@@ -2567,7 +3004,11 @@ fn resolve_phone_target(
         return (d.serial.clone(), guard);
     }
     if wifi::is_plain(key) {
-        if plain.grace.get(key).is_some_and(|at| at.elapsed() < PLAIN_SWITCH_GRACE) {
+        if plain
+            .grace
+            .get(key)
+            .is_some_and(|at| at.elapsed() < PLAIN_SWITCH_GRACE)
+        {
             let guard = expected_hw.map_or(ExpectedHw::Any, |hw| ExpectedHw::Exact(hw.to_string()));
             return (phone.to_string(), guard);
         }
@@ -2576,11 +3017,12 @@ fn resolve_phone_target(
             None => (phone.to_string(), ExpectedHw::Unverified),
         };
     }
-    let serial = if wifi::mdns_name(phone).is_none() && phone.starts_with("adb-") && !phone.contains(':') {
-        wifi::mdns_serial(phone)
-    } else {
-        phone.to_string()
-    };
+    let serial =
+        if wifi::mdns_name(phone).is_none() && phone.starts_with("adb-") && !phone.contains(':') {
+            wifi::mdns_serial(phone)
+        } else {
+            phone.to_string()
+        };
     (serial, ExpectedHw::Any)
 }
 
@@ -2589,7 +3031,9 @@ fn resolve_phone_target(
 /// a newly discovered handset B from `plain_hw` while retrying A), while replacing it when a new
 /// `Connecting` / `Streaming` session actually starts.
 fn record_stream_status(st: &mut State, status: &Status) {
-    let Some(serial) = status_serial(status) else { return };
+    let Some(serial) = status_serial(status) else {
+        return;
+    };
     let same_serial = st.last_stream_serial.as_deref() == Some(serial);
     st.last_stream_serial = Some(serial.to_string());
     if !wifi::is_plain(serial) {
@@ -2602,7 +3046,11 @@ fn record_stream_status(st: &mut State, status: &Status) {
         }
         return;
     }
-    st.last_stream_hw = st.plain_hw.get(serial).and_then(PlainIdentity::hw).map(str::to_string);
+    st.last_stream_hw = st
+        .plain_hw
+        .get(serial)
+        .and_then(PlainIdentity::hw)
+        .map(str::to_string);
 }
 
 /// The phone a pipeline status is about.
@@ -2635,21 +3083,36 @@ fn usable_cameras<'a>(st: &'a State, forgotten: &Forgotten) -> Vec<&'a CameraInf
 }
 
 fn hidden_cameras(st: &State, forgotten: &Forgotten) -> Vec<String> {
-    active_cameras(st, forgotten, true).into_iter().map(|c| c.id.clone()).collect()
+    active_cameras(st, forgotten, true)
+        .into_iter()
+        .map(|c| c.id.clone())
+        .collect()
 }
 
 /// Lenses of the active phone that are hidden (`broken`) or are not.
 fn active_cameras<'a>(st: &'a State, forgotten: &Forgotten, broken: bool) -> Vec<&'a CameraInfo> {
-    let Some(device) = st.active(forgotten) else { return Vec::new() };
+    let Some(device) = st.active(forgotten) else {
+        return Vec::new();
+    };
     let model = device.model.as_deref().unwrap_or_default();
     st.phones
         .get(&device.serial)
-        .map(|p| p.cameras.iter().filter(|c| st.settings.is_broken(model, &c.id) == broken).collect())
+        .map(|p| {
+            p.cameras
+                .iter()
+                .filter(|c| st.settings.is_broken(model, &c.id) == broken)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 fn capture_mode(settings: &Settings, cam: &CameraInfo) -> Option<CaptureMode> {
-    cameras::capture_mode(cam, settings.capture_target(), settings.fps, settings.allow_high_speed)
+    cameras::capture_mode(
+        cam,
+        settings.capture_target(),
+        settings.fps,
+        settings.allow_high_speed,
+    )
 }
 
 fn tier_options(aspect: OutputAspect, cam: Option<&CameraInfo>) -> Vec<TierOption> {
@@ -2665,7 +3128,12 @@ fn tier_options(aspect: OutputAspect, cam: Option<&CameraInfo>) -> Vec<TierOptio
 }
 
 fn aspect_options(tier: u32) -> Vec<AspectOption> {
-    OUTPUT_ASPECTS.map(|aspect| AspectOption { aspect, size: aspect.vcam_size(tier) }).to_vec()
+    OUTPUT_ASPECTS
+        .map(|aspect| AspectOption {
+            aspect,
+            size: aspect.vcam_size(tier),
+        })
+        .to_vec()
 }
 
 fn selected_camera<'a>(settings: &Settings, usable: &[&'a CameraInfo]) -> Option<&'a CameraInfo> {
@@ -2683,12 +3151,19 @@ fn connect_known(adb: &Adb, id: &str, services: &[MdnsService]) -> Option<String
     let address = if id.contains(':') {
         id
     } else {
-        &services.iter().find(|s| s.kind == MdnsKind::Connect && s.name == id)?.address
+        &services
+            .iter()
+            .find(|s| s.kind == MdnsKind::Connect && s.name == id)?
+            .address
     };
     adb.connect(address).ok().map(|()| address.to_string())
 }
 
-fn record_auto_connections(st: &mut State, forgotten: &Forgotten, connected: Vec<(String, String)>) -> (Vec<String>, bool) {
+fn record_auto_connections(
+    st: &mut State,
+    forgotten: &Forgotten,
+    connected: Vec<(String, String)>,
+) -> (Vec<String>, bool) {
     let was_ready = st.active(forgotten).is_some_and(Device::is_ready);
     let mut unwanted = Vec::new();
     for (serial, id) in connected {
@@ -2700,7 +3175,8 @@ fn record_auto_connections(st: &mut State, forgotten: &Forgotten, connected: Vec
         }
     }
     // The tracker can see the IP transport before adb connect returns its remembered identity.
-    let auto_start = should_auto_start(was_ready, st.active(forgotten).filter(|d| d.is_ready()), st);
+    let auto_start =
+        should_auto_start(was_ready, st.active(forgotten).filter(|d| d.is_ready()), st);
     (unwanted, auto_start)
 }
 
@@ -2740,7 +3216,9 @@ fn usb_phone_for<'a>(mdns_name: Option<&str>, usb: &[&'a str]) -> Option<&'a str
     match mdns_name {
         Some(name) => {
             let rest = name.strip_prefix("adb-")?;
-            usb.iter().copied().find(|s| rest.strip_prefix(s).is_some_and(|r| r.starts_with('-')))
+            usb.iter()
+                .copied()
+                .find(|s| rest.strip_prefix(s).is_some_and(|r| r.starts_with('-')))
         }
         None => (usb.len() == 1).then(|| usb[0]),
     }
@@ -2787,7 +3265,11 @@ mod tests {
         ] {
             assert_wire(value, json!(name));
         }
-        for (value, name) in [(Backend::Wasapi, "wasapi"), (Backend::PipeWire, "pipeWire"), (Backend::PulseModule, "pulseModule")] {
+        for (value, name) in [
+            (Backend::Wasapi, "wasapi"),
+            (Backend::PipeWire, "pipeWire"),
+            (Backend::PulseModule, "pulseModule"),
+        ] {
             assert_wire(value, json!(name));
         }
         for (value, name) in [
@@ -2804,22 +3286,48 @@ mod tests {
             (AudioStatus::Live, json!({"kind": "live"})),
             (AudioStatus::Silent, json!({"kind": "silent"})),
             (AudioStatus::Unsupported, json!({"kind": "unsupported"})),
-            (AudioStatus::Failed { message: "capture".into() }, json!({"kind": "failed", "message": "capture"})),
+            (
+                AudioStatus::Failed {
+                    message: "capture".into(),
+                },
+                json!({"kind": "failed", "message": "capture"}),
+            ),
             (AudioStatus::Reconnecting, json!({"kind": "reconnecting"})),
-            (AudioStatus::DeviceLost { name: "Cable".into() }, json!({"kind": "deviceLost", "name": "Cable"})),
-            (AudioStatus::CableBusy { app: "OBS".into() }, json!({"kind": "cableBusy", "app": "OBS"})),
+            (
+                AudioStatus::DeviceLost {
+                    name: "Cable".into(),
+                },
+                json!({"kind": "deviceLost", "name": "Cable"}),
+            ),
+            (
+                AudioStatus::CableBusy { app: "OBS".into() },
+                json!({"kind": "cableBusy", "app": "OBS"}),
+            ),
         ] {
             assert_wire(value, wire);
         }
         for (value, wire) in [
             (MicInstall::Idle, json!({"kind": "idle"})),
             (MicInstall::Installing, json!({"kind": "installing"})),
-            (MicInstall::RebootRequired, json!({"kind": "rebootRequired"})),
-            (MicInstall::Failed { message: "installer".into() }, json!({"kind": "failed", "message": "installer"})),
+            (
+                MicInstall::RebootRequired,
+                json!({"kind": "rebootRequired"}),
+            ),
+            (
+                MicInstall::Failed {
+                    message: "installer".into(),
+                },
+                json!({"kind": "failed", "message": "installer"}),
+            ),
         ] {
             assert_wire(value, wire);
         }
-        let cable = MicDevice { id: "cable".into(), name: "CABLE Input".into(), app_name: "CABLE Output".into(), kind: CableKind::VbCable };
+        let cable = MicDevice {
+            id: "cable".into(),
+            name: "CABLE Input".into(),
+            app_name: "CABLE Output".into(),
+            kind: CableKind::VbCable,
+        };
         let cable_json = json!({"id": "cable", "name": "CABLE Input", "appName": "CABLE Output", "kind": "vbCable"});
         assert_wire(&cable, cable_json.clone());
         assert_wire(
@@ -2840,9 +3348,19 @@ mod tests {
                 "install": {"kind": "idle"}
             }),
         );
-        assert_wire(MicLevel { rms: 0.125, peak: 0.5, hot: true }, json!({"rms": 0.125, "peak": 0.5, "hot": true}));
         assert_wire(
-            Status::Listening { serial: "usb1".into(), device: "Test phone".into() },
+            MicLevel {
+                rms: 0.125,
+                peak: 0.5,
+                hot: true,
+            },
+            json!({"rms": 0.125, "peak": 0.5, "hot": true}),
+        );
+        assert_wire(
+            Status::Listening {
+                serial: "usb1".into(),
+                device: "Test phone".into(),
+            },
             json!({"kind": "listening", "serial": "usb1", "device": "Test phone"}),
         );
         let mut snapshot = empty_snapshot();
@@ -2860,18 +3378,32 @@ mod tests {
         snapshot.mic_on = true;
         snapshot.mic.status = AudioStatus::Live;
         assert_eq!(to_value(&snapshot).unwrap()["micOn"], true);
-        assert_eq!(to_value(&snapshot).unwrap()["mic"]["status"], json!({"kind": "live"}));
+        assert_eq!(
+            to_value(&snapshot).unwrap()["mic"]["status"],
+            json!({"kind": "live"})
+        );
         snapshot.mic_on = false;
         snapshot.mic.install = MicInstall::RebootRequired;
         for (status, wire) in [
-            (AudioStatus::CableBusy { app: "OBS".into() }, json!({"kind": "cableBusy", "app": "OBS"})),
-            (AudioStatus::DeviceLost { name: "Cable".into() }, json!({"kind": "deviceLost", "name": "Cable"})),
+            (
+                AudioStatus::CableBusy { app: "OBS".into() },
+                json!({"kind": "cableBusy", "app": "OBS"}),
+            ),
+            (
+                AudioStatus::DeviceLost {
+                    name: "Cable".into(),
+                },
+                json!({"kind": "deviceLost", "name": "Cable"}),
+            ),
         ] {
             snapshot.mic.status = status;
             let wire_snapshot = to_value(&snapshot).unwrap();
             assert_eq!(wire_snapshot["micOn"], false);
             assert_eq!(wire_snapshot["mic"]["status"], wire);
-            assert_eq!(wire_snapshot["mic"]["install"], json!({"kind": "rebootRequired"}));
+            assert_eq!(
+                wire_snapshot["mic"]["install"],
+                json!({"kind": "rebootRequired"})
+            );
         }
     }
 
@@ -2879,10 +3411,12 @@ mod tests {
     fn settings_patch_clamps_gain_and_updates_the_running_audio_bus() {
         let bus = AudioBus::new(MeterSlot::new());
         let settings = Settings::default();
-        let pcm: Vec<u8> = (0..480).flat_map(|i| {
-            let sample: i16 = if i % 48 < 24 { 512 } else { -512 };
-            sample.to_le_bytes().repeat(2)
-        }).collect();
+        let pcm: Vec<u8> = (0..480)
+            .flat_map(|i| {
+                let sample: i16 = if i % 48 < 24 { 512 } else { -512 };
+                sample.to_le_bytes().repeat(2)
+            })
+            .collect();
         let pull = || {
             let mut out = [0.0_f32; 480];
             for block in 0..15 {
@@ -2900,7 +3434,12 @@ mod tests {
     }
 
     fn device(serial: &str, state: &str) -> Device {
-        Device { serial: serial.into(), state: state.into(), model: Some("M".into()), transport_id: None }
+        Device {
+            serial: serial.into(),
+            state: state.into(),
+            model: Some("M".into()),
+            transport_id: None,
+        }
     }
 
     fn empty_snapshot() -> Snapshot {
@@ -2924,6 +3463,8 @@ mod tests {
             torch: false,
             fps: 0.0,
             bitrate: 0,
+            data_saver_active: false,
+            data_saver_mb_per_min: 0,
             lag_ms: None,
             devices: Vec::new(),
             wifi_phones: Vec::new(),
@@ -2944,7 +3485,11 @@ mod tests {
     #[test]
     fn snapshot_tells_the_window_the_os() {
         let json = serde_json::to_value(empty_snapshot()).unwrap();
-        let expected = if cfg!(target_os = "linux") { "linux" } else { "windows" };
+        let expected = if cfg!(target_os = "linux") {
+            "linux"
+        } else {
+            "windows"
+        };
         assert_eq!(json["os"], expected);
         assert_eq!(json["cameraMissing"], false);
         assert_eq!(json["portable"], portable::is_portable());
@@ -2953,7 +3498,10 @@ mod tests {
     #[test]
     fn snapshot_lag_is_serialized_and_part_of_equality() {
         let snapshot = empty_snapshot();
-        assert_eq!(to_value(&snapshot).unwrap().get("lagMs"), Some(&Value::Null));
+        assert_eq!(
+            to_value(&snapshot).unwrap().get("lagMs"),
+            Some(&Value::Null)
+        );
         let mut changed = snapshot.clone();
         changed.lag_ms = Some(120);
         assert_ne!(snapshot, changed);
@@ -2965,7 +3513,10 @@ mod tests {
         let lenses = cameras::parse_camera_list("--camera-id=0 (back, 640x480)\n- 640x480\n");
         let tiers = tier_options(OutputAspect::Portrait, Some(&lenses[0]));
         assert_eq!(
-            tiers.iter().map(|o| (o.tier, o.size, o.available)).collect::<Vec<_>>(),
+            tiers
+                .iter()
+                .map(|o| (o.tier, o.size, o.available))
+                .collect::<Vec<_>>(),
             [
                 (720, (720, 1280), true),
                 (1080, (1080, 1920), false),
@@ -2973,16 +3524,26 @@ mod tests {
                 (2160, (2160, 3840), false),
             ]
         );
-        assert!(tier_options(OutputAspect::Portrait, None).iter().all(|o| o.available));
+        assert!(
+            tier_options(OutputAspect::Portrait, None)
+                .iter()
+                .all(|o| o.available)
+        );
     }
 
     #[test]
     fn output_picker_and_size_notice_use_the_window_wire_format() {
         let mut snap = empty_snapshot();
-        snap.notice = Some(Notice::SizeChanged { width: 1080, height: 1920 });
+        snap.notice = Some(Notice::SizeChanged {
+            width: 1080,
+            height: 1920,
+        });
         let json = serde_json::to_value(snap).unwrap();
         assert_eq!(json["outputAspect"], "16:9");
-        assert_eq!(json["tiers"][0], serde_json::json!({"tier": 720, "size": [1280, 720], "available": true}));
+        assert_eq!(
+            json["tiers"][0],
+            serde_json::json!({"tier": 720, "size": [1280, 720], "available": true})
+        );
         assert_eq!(
             json["aspects"],
             serde_json::json!([
@@ -2993,7 +3554,10 @@ mod tests {
             ])
         );
         assert_eq!(json["upscaled"], false);
-        assert_eq!(json["notice"], serde_json::json!({"kind": "sizeChanged", "width": 1080, "height": 1920}));
+        assert_eq!(
+            json["notice"],
+            serde_json::json!({"kind": "sizeChanged", "width": 1080, "height": 1920})
+        );
     }
 
     #[test]
@@ -3018,7 +3582,10 @@ mod tests {
     #[test]
     fn phone_without_permissions_is_listed_but_never_used() {
         let forgotten = Forgotten::default();
-        let denied = device("ABC123", "no permissions (missing udev rules? user is in the plugdev group)");
+        let denied = device(
+            "ABC123",
+            "no permissions (missing udev rules? user is in the plugdev group)",
+        );
         assert!(denied.lacks_permissions() && !denied.is_ready());
         // Alone, it is the one the window explains (state kept as adb printed it).
         let mut st = test_state(Settings::default());
@@ -3043,7 +3610,11 @@ mod tests {
     #[test]
     fn active_device_keeps_the_picked_phone() {
         let forgotten = Forgotten::default();
-        let list = vec![device("1.2.3.4:5555", "device"), device("abc", "unauthorized"), device("usb1", "device")];
+        let list = vec![
+            device("1.2.3.4:5555", "device"),
+            device("abc", "unauthorized"),
+            device("usb1", "device"),
+        ];
         let mut st = test_state(Settings::default());
         st.devices = list;
         assert_eq!(st.active(&forgotten).unwrap().serial, "usb1");
@@ -3051,7 +3622,10 @@ mod tests {
         st.settings.phone_hw = Some("HW_WIFI".into());
         st.plain_hw.insert(
             "1.2.3.4:5555".into(),
-            PlainIdentity::Hardware { hw: "HW_WIFI".into(), transport_id: None },
+            PlainIdentity::Hardware {
+                hw: "HW_WIFI".into(),
+                transport_id: None,
+            },
         );
         assert_eq!(st.active(&forgotten).unwrap().serial, "1.2.3.4:5555");
         // Without matching live hardware identity, an unverified plain-TCP pick is not active.
@@ -3073,20 +3647,39 @@ mod tests {
 
     #[test]
     fn forgotten_phones_are_never_active() {
-        let mut forgotten = Forgotten { ids: ["adb-1-x".to_string()].into(), serials: ["10.0.0.2:4000".to_string()].into() };
+        let mut forgotten = Forgotten {
+            ids: ["adb-1-x".to_string()].into(),
+            serials: ["10.0.0.2:4000".to_string()].into(),
+        };
         let mut st = test_state(Settings::default());
-        st.devices = vec![device("adb-1-x._adb-tls-connect._tcp", "device"), device("10.0.0.2:4000", "device")];
+        st.devices = vec![
+            device("adb-1-x._adb-tls-connect._tcp", "device"),
+            device("10.0.0.2:4000", "device"),
+        ];
         assert!(st.active(&forgotten).is_none());
-        st.devices = vec![device("adb-1-x._adb-tls-connect._tcp", "device"), device("10.0.0.3:5555", "device")];
+        st.devices = vec![
+            device("adb-1-x._adb-tls-connect._tcp", "device"),
+            device("10.0.0.3:5555", "device"),
+        ];
         // The picked one is forgotten: the other phone is not taken instead.
         st.settings.phone = Some("adb-1-x._adb-tls-connect._tcp".into());
         assert!(st.active(&forgotten).is_none());
         forgotten.remove("adb-1-x._adb-tls-connect._tcp");
-        assert!(!forgotten.contains("adb-1-x._adb-tls-connect._tcp") && forgotten.contains("10.0.0.2:4000"));
+        assert!(
+            !forgotten.contains("adb-1-x._adb-tls-connect._tcp")
+                && forgotten.contains("10.0.0.2:4000")
+        );
     }
 
-    fn empty_plain<'a>(hw: &'a HashMap<String, PlainIdentity>, grace: &'a HashMap<String, Instant>) -> PlainGuard<'a> {
-        PlainGuard { hw, grace, phone_hw: None }
+    fn empty_plain<'a>(
+        hw: &'a HashMap<String, PlainIdentity>,
+        grace: &'a HashMap<String, Instant>,
+    ) -> PlainGuard<'a> {
+        PlainGuard {
+            hw,
+            grace,
+            phone_hw: None,
+        }
     }
 
     #[test]
@@ -3102,22 +3695,61 @@ mod tests {
         // Stored by id, found under whichever serial it has now.
         assert_eq!(phone_key(&mdns, &ids), "adb-1-x");
         assert_eq!(phone_key(&usb, &ids), "usb1");
-        assert_eq!(resolve_phone_target(&[usb.clone(), mdns.clone()], &ids, &[], &plain, "adb-1-x", all).0, mdns.serial);
+        assert_eq!(
+            resolve_phone_target(
+                &[usb.clone(), mdns.clone()],
+                &ids,
+                &[],
+                &plain,
+                "adb-1-x",
+                all
+            )
+            .0,
+            mdns.serial
+        );
         ids.insert(by_address.serial.clone(), "adb-1-x".to_string());
         assert_eq!(phone_key(&by_address, &ids), "adb-1-x");
-        assert_eq!(resolve_phone_target(&[usb.clone(), by_address.clone()], &ids, &[], &plain, "adb-1-x", all).0, "10.0.0.2:4001");
+        assert_eq!(
+            resolve_phone_target(
+                &[usb.clone(), by_address.clone()],
+                &ids,
+                &[],
+                &plain,
+                "adb-1-x",
+                all
+            )
+            .0,
+            "10.0.0.2:4001"
+        );
         // Older settings stored the mDNS serial.
-        assert_eq!(resolve_phone_target(std::slice::from_ref(&by_address), &ids, &[], &plain, &mdns.serial, all).0, "10.0.0.2:4001");
+        assert_eq!(
+            resolve_phone_target(
+                std::slice::from_ref(&by_address),
+                &ids,
+                &[],
+                &plain,
+                &mdns.serial,
+                all
+            )
+            .0,
+            "10.0.0.2:4001"
+        );
         // Not connected (and USB is a different handset): waits for the picked phone.
         let only_usb = std::slice::from_ref(&usb);
-        assert_eq!(resolve_phone_target(only_usb, &ids, &[], &plain, "adb-1-x", all).0, mdns.serial);
+        assert_eq!(
+            resolve_phone_target(only_usb, &ids, &[], &plain, "adb-1-x", all).0,
+            mdns.serial
+        );
         assert!(find_phone(only_usb, &ids, &[], &plain, "adb-1-x", all).is_none());
         // Older unverified plain-TCP pick with no saved hardware serial stays Unverified.
         assert_eq!(
             resolve_phone_target(&[], &ids, &[], &plain, "10.0.0.9:5555", all),
             ("10.0.0.9:5555".into(), ExpectedHw::Unverified)
         );
-        assert_eq!(resolve_phone_target(only_usb, &ids, &[], &plain, "usb1", all).0, "usb1");
+        assert_eq!(
+            resolve_phone_target(only_usb, &ids, &[], &plain, "usb1", all).0,
+            "usb1"
+        );
         assert!(find_phone(&[device("usb1", "offline")], &ids, &[], &plain, "usb1", all).is_none());
     }
 
@@ -3131,31 +3763,88 @@ mod tests {
         let mine_usb = device("834ee2d7", "device");
         let other_usb = device("R58N1234", "device");
         let mine_mdns = device("adb-834ee2d7-nJE3Xk._adb-tls-connect._tcp", "device");
-        let mine_tcpip = WifiPhone { id: "192.168.1.20:5555".into(), name: Some("OnePlus".into()), usb_serial: Some("834ee2d7".into()) };
+        let mine_tcpip = WifiPhone {
+            id: "192.168.1.20:5555".into(),
+            name: Some("OnePlus".into()),
+            usb_serial: Some("834ee2d7".into()),
+        };
 
         // Paired Wi-Fi phone plugged in by USB: recognized as the same phone.
         let list = [other_usb.clone(), mine_usb.clone()];
-        assert_eq!(find_phone(&list, &ids, &[], &plain, "adb-834ee2d7-nJE3Xk", all).unwrap().serial, "834ee2d7");
+        assert_eq!(
+            find_phone(&list, &ids, &[], &plain, "adb-834ee2d7-nJE3Xk", all)
+                .unwrap()
+                .serial,
+            "834ee2d7"
+        );
         // Another handset is never taken.
-        assert!(find_phone(std::slice::from_ref(&other_usb), &ids, &[], &plain, "adb-834ee2d7-nJE3Xk", all).is_none());
+        assert!(
+            find_phone(
+                std::slice::from_ref(&other_usb),
+                &ids,
+                &[],
+                &plain,
+                "adb-834ee2d7-nJE3Xk",
+                all
+            )
+            .is_none()
+        );
 
         // "From cable to Wi-Fi" phone restarted and plugged back in by USB: recognized via usb_serial.
         let saved = [mine_tcpip.clone()];
-        assert_eq!(find_phone(&list, &ids, &saved, &plain, "192.168.1.20:5555", all).unwrap().serial, "834ee2d7");
-        assert!(find_phone(std::slice::from_ref(&other_usb), &ids, &saved, &plain, "192.168.1.20:5555", all).is_none());
+        assert_eq!(
+            find_phone(&list, &ids, &saved, &plain, "192.168.1.20:5555", all)
+                .unwrap()
+                .serial,
+            "834ee2d7"
+        );
+        assert!(
+            find_phone(
+                std::slice::from_ref(&other_usb),
+                &ids,
+                &saved,
+                &plain,
+                "192.168.1.20:5555",
+                all
+            )
+            .is_none()
+        );
 
         // When both transports of the same phone are ready, the picked transport wins.
         let both = [mine_usb.clone(), mine_mdns.clone()];
-        assert_eq!(find_phone(&both, &ids, &[], &plain, "adb-834ee2d7-nJE3Xk", all).unwrap().serial, mine_mdns.serial);
-        assert_eq!(find_phone(&both, &ids, &[], &plain, "834ee2d7", all).unwrap().serial, "834ee2d7");
+        assert_eq!(
+            find_phone(&both, &ids, &[], &plain, "adb-834ee2d7-nJE3Xk", all)
+                .unwrap()
+                .serial,
+            mine_mdns.serial
+        );
+        assert_eq!(
+            find_phone(&both, &ids, &[], &plain, "834ee2d7", all)
+                .unwrap()
+                .serial,
+            "834ee2d7"
+        );
 
         // USB pick unplugged while the same phone is on Wi-Fi: follows mDNS, unless forgotten,
         // and never trusts a bare IP address (which another handset could reuse).
         assert_eq!(
-            find_phone(std::slice::from_ref(&mine_mdns), &ids, &[], &plain, "834ee2d7", all).unwrap().serial,
+            find_phone(
+                std::slice::from_ref(&mine_mdns),
+                &ids,
+                &[],
+                &plain,
+                "834ee2d7",
+                all
+            )
+            .unwrap()
+            .serial,
             mine_mdns.serial
         );
-        assert!(find_phone(&[mine_mdns], &ids, &[], &plain, "834ee2d7", |s| !s.contains("adb-834ee2d7")).is_none());
+        assert!(
+            find_phone(&[mine_mdns], &ids, &[], &plain, "834ee2d7", |s| !s
+                .contains("adb-834ee2d7"))
+            .is_none()
+        );
         let reused_ip = device("192.168.1.20:5555", "device");
         assert!(find_phone(&[reused_ip], &ids, &saved, &plain, "834ee2d7", all).is_none());
     }
@@ -3174,13 +3863,28 @@ mod tests {
             width: 1920,
             height: 1080,
         };
-        assert!(should_restart_for_picked_transport(Some("834ee2d7"), Some(&wifi)));
+        assert!(should_restart_for_picked_transport(
+            Some("834ee2d7"),
+            Some(&wifi)
+        ));
         // Returning mDNS Wi-Fi for the same handset moves a live USB stream back to Wi-Fi.
-        assert!(should_restart_for_picked_transport(Some("adb-834ee2d7-nJE3Xk._adb-tls-connect._tcp"), Some(&usb)));
+        assert!(should_restart_for_picked_transport(
+            Some("adb-834ee2d7-nJE3Xk._adb-tls-connect._tcp"),
+            Some(&usb)
+        ));
         // A bare plain-TCP address (which another handset could reuse) never hijacks a live USB stream.
-        assert!(!should_restart_for_picked_transport(Some("192.168.1.20:5555"), Some(&usb)));
-        assert!(!should_restart_for_picked_transport(Some("adb-834ee2d7-nJE3Xk._adb-tls-connect._tcp"), Some(&wifi)));
-        assert!(!should_restart_for_picked_transport(Some("834ee2d7"), Some(&Status::WaitingForDevice)));
+        assert!(!should_restart_for_picked_transport(
+            Some("192.168.1.20:5555"),
+            Some(&usb)
+        ));
+        assert!(!should_restart_for_picked_transport(
+            Some("adb-834ee2d7-nJE3Xk._adb-tls-connect._tcp"),
+            Some(&wifi)
+        ));
+        assert!(!should_restart_for_picked_transport(
+            Some("834ee2d7"),
+            Some(&Status::WaitingForDevice)
+        ));
         assert!(!should_restart_for_picked_transport(None, Some(&wifi)));
     }
 
@@ -3226,7 +3930,8 @@ mod tests {
 
     #[test]
     fn wifi_auto_connect_backoff_resets_when_the_device_list_changes() {
-        let delays = [0, 1, 2, 3, 4, u32::MAX].map(|failures| auto_connect_delay(failures).as_secs());
+        let delays =
+            [0, 1, 2, 3, 4, u32::MAX].map(|failures| auto_connect_delay(failures).as_secs());
         assert_eq!(delays, [10, 20, 40, 60, 60, 60]);
 
         let (tx, rx) = mpsc::channel();
@@ -3243,7 +3948,8 @@ mod tests {
 
         tx.send(DeviceEvent::Devices(vec![])).unwrap();
         tx.send(DeviceEvent::Kick).unwrap();
-        tx.send(DeviceEvent::Devices(vec![device("usb1", "device")])).unwrap();
+        tx.send(DeviceEvent::Devices(vec![device("usb1", "device")]))
+            .unwrap();
         assert!(wait_for_reconcile(&rx, &mut cache, Duration::ZERO));
         assert_eq!(cache, vec![device("usb1", "device")]);
         st.reconcile_device_list(&cache, &Forgotten::default(), now);
@@ -3261,16 +3967,22 @@ mod tests {
         let mut cache = vec![phone];
         st.devices.clone_from(&cache);
         let now = Instant::now();
-        st.plain_hw.insert(serial.into(), PlainIdentity::Unknown {
-            probed_at: now - Duration::from_secs(11),
-            transport_id: Some("7".into()),
-        });
+        st.plain_hw.insert(
+            serial.into(),
+            PlainIdentity::Unknown {
+                probed_at: now - Duration::from_secs(11),
+                transport_id: Some("7".into()),
+            },
+        );
 
         assert!(wait_for_reconcile(&rx, &mut cache, Duration::ZERO));
         let changes = st.reconcile_device_list(&cache, &Forgotten::default(), now);
         assert!(!st.plain_hw.contains_key(serial));
         assert_eq!(st.probing_plain, vec![serial]);
-        assert_eq!(changes.plain_probes, vec![(serial.into(), Some("7".into()))]);
+        assert_eq!(
+            changes.plain_probes,
+            vec![(serial.into(), Some("7".into()))]
+        );
     }
 
     #[test]
@@ -3281,7 +3993,11 @@ mod tests {
         let empty_grace = HashMap::new();
         let unverified = empty_plain(&empty_hw, &empty_grace);
         let mut settings = Settings::default();
-        settings.remember_wifi_phone("192.168.1.20:5555", Some("OnePlus".into()), Some("834ee2d7".into()));
+        settings.remember_wifi_phone(
+            "192.168.1.20:5555",
+            Some("OnePlus".into()),
+            Some("834ee2d7".into()),
+        );
         settings.phone = Some("192.168.1.20:5555".into());
         settings.phone_hw = Some("834ee2d7".into());
 
@@ -3289,11 +4005,21 @@ mod tests {
         // verified USB serial: before the address is verified via ro.serialno, A's USB wins.
         let usb_a = device("834ee2d7", "device");
         let usb_a_unauth = device("834ee2d7", "unauthorized");
-        let plain_ip = Device { transport_id: Some("7".into()), ..device("192.168.1.20:5555", "device") };
+        let plain_ip = Device {
+            transport_id: Some("7".into()),
+            ..device("192.168.1.20:5555", "device")
+        };
         assert_eq!(
-            find_phone(&[plain_ip.clone(), usb_a.clone()], &ids, &settings.wifi_phones, &unverified, "192.168.1.20:5555", all)
-                .unwrap()
-                .serial,
+            find_phone(
+                &[plain_ip.clone(), usb_a.clone()],
+                &ids,
+                &settings.wifi_phones,
+                &unverified,
+                "192.168.1.20:5555",
+                all
+            )
+            .unwrap()
+            .serial,
             "834ee2d7"
         );
         // B-only or B + unauthorized A when B reports a different hardware serial (or is unprobed):
@@ -3302,26 +4028,79 @@ mod tests {
             hw: hw.into(),
             transport_id: tid.map(str::to_string),
         };
-        let b_hw: HashMap<String, PlainIdentity> = [("192.168.1.20:5555".into(), hw_id("PIXEL8", Some("8")))].into();
+        let b_hw: HashMap<String, PlainIdentity> =
+            [("192.168.1.20:5555".into(), hw_id("PIXEL8", Some("8")))].into();
         let guard_b = empty_plain(&b_hw, &empty_grace);
         let b_only = [plain_ip.clone()];
         let b_and_unauth_a = [plain_ip.clone(), usb_a_unauth];
         for guard in [&unverified, &guard_b] {
-            assert!(find_phone(&b_only, &ids, &settings.wifi_phones, guard, "192.168.1.20:5555", all).is_none());
-            assert!(match_picked(&b_only, &ids, &settings.wifi_phones, guard, "192.168.1.20:5555", all, false).is_none());
-            let (target_b, _) = resolve_phone_target(&b_only, &ids, &settings.wifi_phones, guard, "192.168.1.20:5555", all);
+            assert!(
+                find_phone(
+                    &b_only,
+                    &ids,
+                    &settings.wifi_phones,
+                    guard,
+                    "192.168.1.20:5555",
+                    all
+                )
+                .is_none()
+            );
+            assert!(
+                match_picked(
+                    &b_only,
+                    &ids,
+                    &settings.wifi_phones,
+                    guard,
+                    "192.168.1.20:5555",
+                    all,
+                    false
+                )
+                .is_none()
+            );
+            let (target_b, _) = resolve_phone_target(
+                &b_only,
+                &ids,
+                &settings.wifi_phones,
+                guard,
+                "192.168.1.20:5555",
+                all,
+            );
             assert_eq!(target_b, "834ee2d7");
             assert!(adb::choose(&b_only, Some(&target_b)).is_none());
 
-            assert!(find_phone(&b_and_unauth_a, &ids, &settings.wifi_phones, guard, "192.168.1.20:5555", all).is_none());
+            assert!(
+                find_phone(
+                    &b_and_unauth_a,
+                    &ids,
+                    &settings.wifi_phones,
+                    guard,
+                    "192.168.1.20:5555",
+                    all
+                )
+                .is_none()
+            );
             assert_eq!(
-                match_picked(&b_and_unauth_a, &ids, &settings.wifi_phones, guard, "192.168.1.20:5555", all, false)
-                    .unwrap()
-                    .serial,
+                match_picked(
+                    &b_and_unauth_a,
+                    &ids,
+                    &settings.wifi_phones,
+                    guard,
+                    "192.168.1.20:5555",
+                    all,
+                    false
+                )
+                .unwrap()
+                .serial,
                 "834ee2d7"
             );
-            let (target_unauth, _) =
-                resolve_phone_target(&b_and_unauth_a, &ids, &settings.wifi_phones, guard, "192.168.1.20:5555", all);
+            let (target_unauth, _) = resolve_phone_target(
+                &b_and_unauth_a,
+                &ids,
+                &settings.wifi_phones,
+                guard,
+                "192.168.1.20:5555",
+                all,
+            );
             assert_eq!(target_unauth, "834ee2d7");
             assert!(adb::choose(&b_and_unauth_a, Some(&target_unauth)).is_none());
         }
@@ -3331,9 +4110,26 @@ mod tests {
         let mut legacy = Settings::default();
         legacy.remember_wifi_phone("192.168.1.20:5555", Some("OldPhone".into()), None);
         legacy.phone = Some("192.168.1.20:5555".into());
-        assert!(find_phone(&b_only, &ids, &legacy.wifi_phones, &guard_b, "192.168.1.20:5555", all).is_none());
+        assert!(
+            find_phone(
+                &b_only,
+                &ids,
+                &legacy.wifi_phones,
+                &guard_b,
+                "192.168.1.20:5555",
+                all
+            )
+            .is_none()
+        );
         assert_eq!(
-            resolve_phone_target(&b_only, &ids, &legacy.wifi_phones, &guard_b, "192.168.1.20:5555", all),
+            resolve_phone_target(
+                &b_only,
+                &ids,
+                &legacy.wifi_phones,
+                &guard_b,
+                "192.168.1.20:5555",
+                all
+            ),
             ("192.168.1.20:5555".into(), ExpectedHw::Unverified)
         );
 
@@ -3342,17 +4138,52 @@ mod tests {
         // does NOT fall back to USB, so the live stream stays on Wi-Fi.
         let a_hw: HashMap<String, PlainIdentity> =
             [("192.168.1.20:5555".into(), hw_id("834ee2d7", Some("7")))].into();
-        let active_grace: HashMap<String, Instant> = [("192.168.1.20:5555".into(), Instant::now())].into();
-        let guard_switch = PlainGuard { hw: &a_hw, grace: &active_grace, phone_hw: Some("834ee2d7") };
+        let active_grace: HashMap<String, Instant> =
+            [("192.168.1.20:5555".into(), Instant::now())].into();
+        let guard_switch = PlainGuard {
+            hw: &a_hw,
+            grace: &active_grace,
+            phone_hw: Some("834ee2d7"),
+        };
         assert_eq!(
-            resolve_phone_target(std::slice::from_ref(&usb_a), &ids, &settings.wifi_phones, &guard_switch, "192.168.1.20:5555", all),
-            ("192.168.1.20:5555".into(), ExpectedHw::Exact("834ee2d7".into()))
+            resolve_phone_target(
+                std::slice::from_ref(&usb_a),
+                &ids,
+                &settings.wifi_phones,
+                &guard_switch,
+                "192.168.1.20:5555",
+                all
+            ),
+            (
+                "192.168.1.20:5555".into(),
+                ExpectedHw::Exact("834ee2d7".into())
+            )
         );
-        assert!(find_phone(std::slice::from_ref(&usb_a), &ids, &settings.wifi_phones, &guard_switch, "192.168.1.20:5555", all).is_none());
+        assert!(
+            find_phone(
+                std::slice::from_ref(&usb_a),
+                &ids,
+                &settings.wifi_phones,
+                &guard_switch,
+                "192.168.1.20:5555",
+                all
+            )
+            .is_none()
+        );
         // Once the fresh poll arrives with verified A at the Wi-Fi IP, it matches A with Exact(A).
         assert_eq!(
-            resolve_phone_target(&[usb_a.clone(), plain_ip.clone()], &ids, &settings.wifi_phones, &guard_switch, "192.168.1.20:5555", all),
-            ("192.168.1.20:5555".into(), ExpectedHw::Exact("834ee2d7".into()))
+            resolve_phone_target(
+                &[usb_a.clone(), plain_ip.clone()],
+                &ids,
+                &settings.wifi_phones,
+                &guard_switch,
+                "192.168.1.20:5555",
+                all
+            ),
+            (
+                "192.168.1.20:5555".into(),
+                ExpectedHw::Exact("834ee2d7".into())
+            )
         );
 
         // When B sits at A's IP (probed as PIXEL8), neither `connected_serial` nor `sync_phone_names`
@@ -3360,14 +4191,24 @@ mod tests {
         let mut st_b_at_ip = test_state(settings.clone());
         st_b_at_ip.settings.phone = None;
         st_b_at_ip.devices = vec![plain_ip.clone()];
-        st_b_at_ip.plain_hw.insert("192.168.1.20:5555".into(), hw_id("PIXEL8", Some("8")));
+        st_b_at_ip
+            .plain_hw
+            .insert("192.168.1.20:5555".into(), hw_id("PIXEL8", Some("8")));
         st_b_at_ip.phones.insert(
             plain_ip.serial.clone(),
-            PhoneInfo { name: Some("Pixel 9".into()), android: None, sdk: None, cameras: Vec::new() },
+            PhoneInfo {
+                name: Some("Pixel 9".into()),
+                android: None,
+                sdk: None,
+                cameras: Vec::new(),
+            },
         );
         assert!(connected_serial(&st_b_at_ip, &st_b_at_ip.settings.wifi_phones[0]).is_none());
         assert!(!sync_phone_names(&mut st_b_at_ip, &Forgotten::default()));
-        assert_eq!(st_b_at_ip.settings.wifi_phones[0].name.as_deref(), Some("OnePlus"));
+        assert_eq!(
+            st_b_at_ip.settings.wifi_phones[0].name.as_deref(),
+            Some("OnePlus")
+        );
 
         // Forgetting A's record while B occupies A's old IP removes A's record without
         // disconnecting B, marking the IP forgotten, or stopping B's stream.
@@ -3384,16 +4225,23 @@ mod tests {
             height: 1080,
         });
         st_forget_a.devices = vec![plain_ip.clone()];
-        st_forget_a.plain_hw.insert("192.168.1.20:5555".into(), hw_id("PIXEL8", Some("8")));
-        let (to_disconnect, stop_cam) = apply_wifi_forget(&mut st_forget_a, &mut forget_list, "192.168.1.20:5555");
+        st_forget_a
+            .plain_hw
+            .insert("192.168.1.20:5555".into(), hw_id("PIXEL8", Some("8")));
+        let (to_disconnect, stop_cam) =
+            apply_wifi_forget(&mut st_forget_a, &mut forget_list, "192.168.1.20:5555");
         assert!(to_disconnect.is_empty());
         assert!(!stop_cam);
         assert!(st_forget_a.settings.wifi_phones.is_empty());
         assert!(!forget_list.contains("192.168.1.20:5555"));
-        assert_eq!(st_forget_a.active(&forget_list).unwrap().serial, "192.168.1.20:5555");
+        assert_eq!(
+            st_forget_a.active(&forget_list).unwrap().serial,
+            "192.168.1.20:5555"
+        );
         // A repeated Forget click queued before the offline row disappears is a no-op and never
         // disconnects or stops B.
-        let (to_disconnect_2, stop_cam_2) = apply_wifi_forget(&mut st_forget_a, &mut forget_list, "192.168.1.20:5555");
+        let (to_disconnect_2, stop_cam_2) =
+            apply_wifi_forget(&mut st_forget_a, &mut forget_list, "192.168.1.20:5555");
         assert!(to_disconnect_2.is_empty());
         assert!(!stop_cam_2);
         assert!(!forget_list.contains("192.168.1.20:5555"));
@@ -3405,12 +4253,22 @@ mod tests {
         let mut forget_prepoll = Forgotten::default();
         st_prepoll_forget.camera_on = true;
         st_prepoll_forget.devices = vec![plain_ip.clone()];
-        st_prepoll_forget.plain_hw.insert("192.168.1.20:5555".into(), hw_id("834ee2d7", Some("7")));
+        st_prepoll_forget
+            .plain_hw
+            .insert("192.168.1.20:5555".into(), hw_id("834ee2d7", Some("7")));
         st_prepoll_forget.last_stream_serial = Some("192.168.1.20:5555".into());
         st_prepoll_forget.last_stream_hw = Some("834ee2d7".into());
-        invalidate_stale_plain_before_forget(&mut st_prepoll_forget, "192.168.1.20:5555", Some("8"), None);
-        let (to_disconnect, stop_cam) =
-            apply_wifi_forget(&mut st_prepoll_forget, &mut forget_prepoll, "192.168.1.20:5555");
+        invalidate_stale_plain_before_forget(
+            &mut st_prepoll_forget,
+            "192.168.1.20:5555",
+            Some("8"),
+            None,
+        );
+        let (to_disconnect, stop_cam) = apply_wifi_forget(
+            &mut st_prepoll_forget,
+            &mut forget_prepoll,
+            "192.168.1.20:5555",
+        );
         assert!(to_disconnect.is_empty());
         assert!(stop_cam);
         assert!(!forget_prepoll.contains("192.168.1.20:5555"));
@@ -3423,7 +4281,9 @@ mod tests {
         let mut forget_offline = Forgotten::default();
         st_forget_offline_last.settings.phone = None;
         st_forget_offline_last.camera_on = true;
-        st_forget_offline_last.plain_hw.insert("192.168.1.20:5555".into(), hw_id("834ee2d7", Some("7")));
+        st_forget_offline_last
+            .plain_hw
+            .insert("192.168.1.20:5555".into(), hw_id("834ee2d7", Some("7")));
         let streaming_a = Status::Streaming {
             serial: "192.168.1.20:5555".into(),
             device: "OnePlus".into(),
@@ -3435,15 +4295,26 @@ mod tests {
         // Phone A drops and B appears on a new transport_id (8) during Reconnecting retries:
         // retain_plain_hw invalidates A's transport_id 7, probe discovers B (PIXEL8), and a
         // subsequent Reconnecting event must NOT overwrite last_stream_hw with B.
-        let dev_b_tid8 = Device { transport_id: Some("8".into()), ..plain_ip.clone() };
+        let dev_b_tid8 = Device {
+            transport_id: Some("8".into()),
+            ..plain_ip.clone()
+        };
         retain_plain_hw(
             &mut st_forget_offline_last.plain_hw,
             &mut st_forget_offline_last.plain_switch_grace,
             std::slice::from_ref(&dev_b_tid8),
         );
-        assert!(!st_forget_offline_last.plain_hw.contains_key("192.168.1.20:5555"));
+        assert!(
+            !st_forget_offline_last
+                .plain_hw
+                .contains_key("192.168.1.20:5555")
+        );
         st_forget_offline_last.devices = vec![dev_b_tid8];
-        let reconnecting_1 = Status::Reconnecting { serial: "192.168.1.20:5555".into(), attempt: 1, tries: 5 };
+        let reconnecting_1 = Status::Reconnecting {
+            serial: "192.168.1.20:5555".into(),
+            attempt: 1,
+            tries: 5,
+        };
         record_stream_status(&mut st_forget_offline_last, &reconnecting_1);
         st_forget_offline_last.status = Some(reconnecting_1);
         apply_plain_hw_probe(
@@ -3453,13 +4324,26 @@ mod tests {
             Some("PIXEL8".into()),
             Some("8".into()),
         );
-        assert_eq!(st_forget_offline_last.last_stream_hw.as_deref(), Some("834ee2d7"));
-        let reconnecting_2 = Status::Reconnecting { serial: "192.168.1.20:5555".into(), attempt: 2, tries: 5 };
+        assert_eq!(
+            st_forget_offline_last.last_stream_hw.as_deref(),
+            Some("834ee2d7")
+        );
+        let reconnecting_2 = Status::Reconnecting {
+            serial: "192.168.1.20:5555".into(),
+            attempt: 2,
+            tries: 5,
+        };
         record_stream_status(&mut st_forget_offline_last, &reconnecting_2);
         st_forget_offline_last.status = Some(reconnecting_2);
-        assert_eq!(st_forget_offline_last.last_stream_hw.as_deref(), Some("834ee2d7"));
-        let (to_disconnect, stop_cam) =
-            apply_wifi_forget(&mut st_forget_offline_last, &mut forget_offline, "192.168.1.20:5555");
+        assert_eq!(
+            st_forget_offline_last.last_stream_hw.as_deref(),
+            Some("834ee2d7")
+        );
+        let (to_disconnect, stop_cam) = apply_wifi_forget(
+            &mut st_forget_offline_last,
+            &mut forget_offline,
+            "192.168.1.20:5555",
+        );
         assert!(to_disconnect.is_empty());
         assert!(stop_cam);
         assert!(st_forget_offline_last.settings.wifi_phones.is_empty());
@@ -3474,18 +4358,28 @@ mod tests {
         st_legacy_offline.status = Some(Status::WaitingForDevice);
         st_legacy_offline.last_stream_serial = Some("192.168.1.20:5555".into());
         st_legacy_offline.last_stream_hw = Some("834ee2d7".into());
-        let (to_disconnect, stop_cam) = apply_wifi_forget(&mut st_legacy_offline, &mut forget_legacy, "192.168.1.20:5555");
+        let (to_disconnect, stop_cam) = apply_wifi_forget(
+            &mut st_legacy_offline,
+            &mut forget_legacy,
+            "192.168.1.20:5555",
+        );
         assert!(to_disconnect.is_empty());
         assert!(stop_cam);
         let mut st_legacy_reused = test_state(legacy);
         let mut forget_legacy_reused = Forgotten::default();
         st_legacy_reused.settings.phone = None;
         st_legacy_reused.camera_on = true;
-        st_legacy_reused.devices = vec![Device { transport_id: Some("8".into()), ..plain_ip.clone() }];
+        st_legacy_reused.devices = vec![Device {
+            transport_id: Some("8".into()),
+            ..plain_ip.clone()
+        }];
         st_legacy_reused.last_stream_serial = Some("192.168.1.20:5555".into());
         st_legacy_reused.last_stream_hw = Some("PIXEL8".into());
-        let (to_disconnect, stop_cam) =
-            apply_wifi_forget(&mut st_legacy_reused, &mut forget_legacy_reused, "192.168.1.20:5555");
+        let (to_disconnect, stop_cam) = apply_wifi_forget(
+            &mut st_legacy_reused,
+            &mut forget_legacy_reused,
+            "192.168.1.20:5555",
+        );
         assert!(to_disconnect.is_empty());
         assert!(!stop_cam);
 
@@ -3494,12 +4388,25 @@ mod tests {
         let mut st_replaced_poll = test_state(settings.clone());
         let mut forget_replaced = Forgotten::default();
         st_replaced_poll.settings.phone = None;
-        st_replaced_poll.plain_hw.insert("192.168.1.20:5555".into(), hw_id("834ee2d7", Some("7")));
-        let b_poll = vec![Device { transport_id: Some("8".into()), ..plain_ip.clone() }];
-        retain_plain_hw(&mut st_replaced_poll.plain_hw, &mut st_replaced_poll.plain_switch_grace, &b_poll);
+        st_replaced_poll
+            .plain_hw
+            .insert("192.168.1.20:5555".into(), hw_id("834ee2d7", Some("7")));
+        let b_poll = vec![Device {
+            transport_id: Some("8".into()),
+            ..plain_ip.clone()
+        }];
+        retain_plain_hw(
+            &mut st_replaced_poll.plain_hw,
+            &mut st_replaced_poll.plain_switch_grace,
+            &b_poll,
+        );
         st_replaced_poll.devices = b_poll;
         assert!(!st_replaced_poll.plain_hw.contains_key("192.168.1.20:5555"));
-        let (to_disconnect, stop_cam) = apply_wifi_forget(&mut st_replaced_poll, &mut forget_replaced, "192.168.1.20:5555");
+        let (to_disconnect, stop_cam) = apply_wifi_forget(
+            &mut st_replaced_poll,
+            &mut forget_replaced,
+            "192.168.1.20:5555",
+        );
         assert!(to_disconnect.is_empty());
         assert!(!stop_cam);
         // If a new Connecting/Streaming session starts for an unrelated handset B at that IP,
@@ -3510,19 +4417,24 @@ mod tests {
         st_new_b.last_stream_serial = Some("192.168.1.20:5555".into());
         st_new_b.last_stream_hw = Some("834ee2d7".into());
         st_new_b.devices = vec![plain_ip.clone()];
-        let connecting_b = Status::Connecting { serial: "192.168.1.20:5555".into() };
+        let connecting_b = Status::Connecting {
+            serial: "192.168.1.20:5555".into(),
+        };
         record_stream_status(&mut st_new_b, &connecting_b);
         st_new_b.status = Some(connecting_b);
         assert!(st_new_b.last_stream_hw.is_none());
         let mut forget_new_b = Forgotten::default();
-        let (to_disconnect, stop_cam) = apply_wifi_forget(&mut st_new_b, &mut forget_new_b, "192.168.1.20:5555");
+        let (to_disconnect, stop_cam) =
+            apply_wifi_forget(&mut st_new_b, &mut forget_new_b, "192.168.1.20:5555");
         assert!(to_disconnect.is_empty());
         assert!(!stop_cam);
 
         // By contrast, forgetting verified A DOES disconnect and stop A.
         let mut st_forget_active = test_state(settings.clone());
         let mut forget_active = Forgotten::default();
-        st_forget_active.plain_hw.insert("192.168.1.20:5555".into(), hw_id("834ee2d7", Some("7")));
+        st_forget_active
+            .plain_hw
+            .insert("192.168.1.20:5555".into(), hw_id("834ee2d7", Some("7")));
         st_forget_active.camera_on = true;
         st_forget_active.status = Some(Status::Streaming {
             serial: plain_ip.serial.clone(),
@@ -3531,7 +4443,11 @@ mod tests {
             height: 1080,
         });
         st_forget_active.devices = vec![plain_ip.clone()];
-        let (to_disconnect, stop_cam) = apply_wifi_forget(&mut st_forget_active, &mut forget_active, "192.168.1.20:5555");
+        let (to_disconnect, stop_cam) = apply_wifi_forget(
+            &mut st_forget_active,
+            &mut forget_active,
+            "192.168.1.20:5555",
+        );
         assert_eq!(to_disconnect, ["192.168.1.20:5555"]);
         assert!(stop_cam);
         assert!(forget_active.contains("192.168.1.20:5555"));
@@ -3540,20 +4456,40 @@ mod tests {
         let mut st_reclick = test_state(settings.clone());
         let mut forgotten = Forgotten::default();
         st_reclick.devices = vec![plain_ip.clone()];
-        st_reclick.plain_hw.insert("192.168.1.20:5555".into(), hw_id("834ee2d7", Some("7")));
-        apply_select_phone(&mut st_reclick, &mut forgotten, Some("192.168.1.20:5555"), Some("834ee2d7".into()));
-        assert_eq!(st_reclick.settings.wifi_phones[0].usb_serial.as_deref(), Some("834ee2d7"));
-        assert_eq!(st_reclick.settings.wifi_phones[0].name.as_deref(), Some("OnePlus"));
+        st_reclick
+            .plain_hw
+            .insert("192.168.1.20:5555".into(), hw_id("834ee2d7", Some("7")));
+        apply_select_phone(
+            &mut st_reclick,
+            &mut forgotten,
+            Some("192.168.1.20:5555"),
+            Some("834ee2d7".into()),
+        );
+        assert_eq!(
+            st_reclick.settings.wifi_phones[0].usb_serial.as_deref(),
+            Some("834ee2d7")
+        );
+        assert_eq!(
+            st_reclick.settings.wifi_phones[0].name.as_deref(),
+            Some("OnePlus")
+        );
 
         // Explicitly picking B (PIXEL8) at the reused IP replaces A's usb_serial with PIXEL8 and
         // clears A's stale name, so when B later disconnects and A plugs in by USB, A is NOT mistaken for B.
         let mut st_b = test_state(settings.clone());
         st_b.devices = vec![plain_ip.clone()];
-        let (_, target_b, guard_pick_b) =
-            apply_select_phone(&mut st_b, &mut forgotten, Some("192.168.1.20:5555"), Some("PIXEL8".into()));
+        let (_, target_b, guard_pick_b) = apply_select_phone(
+            &mut st_b,
+            &mut forgotten,
+            Some("192.168.1.20:5555"),
+            Some("PIXEL8".into()),
+        );
         assert_eq!(target_b.as_deref(), Some("192.168.1.20:5555"));
         assert_eq!(guard_pick_b, ExpectedHw::Exact("PIXEL8".into()));
-        assert_eq!(st_b.settings.wifi_phones[0].usb_serial.as_deref(), Some("PIXEL8"));
+        assert_eq!(
+            st_b.settings.wifi_phones[0].usb_serial.as_deref(),
+            Some("PIXEL8")
+        );
         assert!(st_b.settings.wifi_phones[0].name.is_none());
         assert_eq!(st_b.settings.phone_hw.as_deref(), Some("PIXEL8"));
         st_b.plain_hw.clear();
@@ -3568,9 +4504,15 @@ mod tests {
             &mut forgotten,
             "192.168.1.20:5555",
             "192.168.1.20:5555",
-            WifiConnectInfo { usb_serial: Some("PIXEL8".into()), ..Default::default() },
+            WifiConnectInfo {
+                usb_serial: Some("PIXEL8".into()),
+                ..Default::default()
+            },
         );
-        assert_eq!(st_manual_b.settings.wifi_phones[0].usb_serial.as_deref(), Some("PIXEL8"));
+        assert_eq!(
+            st_manual_b.settings.wifi_phones[0].usb_serial.as_deref(),
+            Some("PIXEL8")
+        );
         assert!(st_manual_b.settings.wifi_phones[0].name.is_none());
         st_manual_b.plain_hw.clear();
         st_manual_b.devices = vec![usb_a.clone()];
@@ -3579,40 +4521,86 @@ mod tests {
         // Session-only pick when ro.serialno is unavailable binds to the live ADB transport_id
         // (`ExpectedHw::Transport`), never `ExpectedHw::Any`, and rejects a replacement transport.
         let mut st_sess = test_state(Settings::default());
-        let dev_tid7 = Device { transport_id: Some("7".into()), ..plain_ip.clone() };
-        let dev_tid8 = Device { transport_id: Some("8".into()), ..plain_ip.clone() };
+        let dev_tid7 = Device {
+            transport_id: Some("7".into()),
+            ..plain_ip.clone()
+        };
+        let dev_tid8 = Device {
+            transport_id: Some("8".into()),
+            ..plain_ip.clone()
+        };
         st_sess.devices = vec![dev_tid7.clone()];
-        let (_, target_sess, guard_sess) =
-            apply_select_phone(&mut st_sess, &mut forgotten, Some("192.168.1.20:5555"), None);
+        let (_, target_sess, guard_sess) = apply_select_phone(
+            &mut st_sess,
+            &mut forgotten,
+            Some("192.168.1.20:5555"),
+            None,
+        );
         assert_eq!(target_sess.as_deref(), Some("192.168.1.20:5555"));
         assert_eq!(guard_sess, ExpectedHw::Transport("7".into()));
-        assert_eq!(st_sess.active(&forgotten).unwrap().serial, "192.168.1.20:5555");
+        assert_eq!(
+            st_sess.active(&forgotten).unwrap().serial,
+            "192.168.1.20:5555"
+        );
         // Replacement handset on transport_id 8 is rejected immediately even before watch_devices evicts.
         st_sess.devices = vec![dev_tid8];
         assert!(st_sess.active(&forgotten).is_none());
-        assert_eq!(st_sess.picked_target(&forgotten), (Some("192.168.1.20:5555".into()), ExpectedHw::Unverified));
+        assert_eq!(
+            st_sess.picked_target(&forgotten),
+            (Some("192.168.1.20:5555".into()), ExpectedHw::Unverified)
+        );
 
         // Auto-start triggers when hardware-serial probe verifies the returning picked phone,
         // while a mismatched handset B stays ineligible and does not auto-start.
-        let mut st_auto_a = test_state(Settings { auto_start_camera: true, ..settings.clone() });
+        let mut st_auto_a = test_state(Settings {
+            auto_start_camera: true,
+            ..settings.clone()
+        });
         st_auto_a.devices = vec![plain_ip.clone()];
         assert!(st_auto_a.active(&forgotten).is_none());
-        assert!(apply_plain_hw_probe(&mut st_auto_a, &forgotten, "192.168.1.20:5555", Some("834ee2d7".into()), None));
-        assert_eq!(st_auto_a.active(&forgotten).unwrap().serial, "192.168.1.20:5555");
-        let mut st_auto_b = test_state(Settings { auto_start_camera: true, ..settings.clone() });
+        assert!(apply_plain_hw_probe(
+            &mut st_auto_a,
+            &forgotten,
+            "192.168.1.20:5555",
+            Some("834ee2d7".into()),
+            None
+        ));
+        assert_eq!(
+            st_auto_a.active(&forgotten).unwrap().serial,
+            "192.168.1.20:5555"
+        );
+        let mut st_auto_b = test_state(Settings {
+            auto_start_camera: true,
+            ..settings.clone()
+        });
         st_auto_b.devices = vec![plain_ip.clone()];
-        assert!(!apply_plain_hw_probe(&mut st_auto_b, &forgotten, "192.168.1.20:5555", Some("PIXEL8".into()), None));
+        assert!(!apply_plain_hw_probe(
+            &mut st_auto_b,
+            &forgotten,
+            "192.168.1.20:5555",
+            Some("PIXEL8".into()),
+            None
+        ));
         assert!(st_auto_b.active(&forgotten).is_none());
         // A transient failed probe (`Unknown`) expires after PLAIN_PROBE_RETRY so the watcher
         // retries and verifies A once its shell recovers.
-        if let Some(expired) = Instant::now().checked_sub(PLAIN_PROBE_RETRY + Duration::from_secs(1)) {
+        if let Some(expired) =
+            Instant::now().checked_sub(PLAIN_PROBE_RETRY + Duration::from_secs(1))
+        {
             let mut st_retry = test_state(settings.clone());
             st_retry.devices = vec![plain_ip.clone()];
             st_retry.plain_hw.insert(
                 "192.168.1.20:5555".into(),
-                PlainIdentity::Unknown { transport_id: Some("7".into()), probed_at: expired },
+                PlainIdentity::Unknown {
+                    transport_id: Some("7".into()),
+                    probed_at: expired,
+                },
             );
-            retain_plain_hw(&mut st_retry.plain_hw, &mut st_retry.plain_switch_grace, &st_retry.devices);
+            retain_plain_hw(
+                &mut st_retry.plain_hw,
+                &mut st_retry.plain_switch_grace,
+                &st_retry.devices,
+            );
             assert!(!st_retry.plain_hw.contains_key("192.168.1.20:5555"));
         }
 
@@ -3620,16 +4608,35 @@ mod tests {
         // hardware serial verifies A again; if instead A's USB cable is plugged in, fallback picks
         // USB A and promotes settings.phone to USB.
         let mut st_after = test_state(settings.clone());
-        st_after.plain_hw.insert("192.168.1.20:5555".into(), hw_id("834ee2d7", Some("7")));
+        st_after
+            .plain_hw
+            .insert("192.168.1.20:5555".into(), hw_id("834ee2d7", Some("7")));
         let guard_a = st_after.plain_guard();
         assert_eq!(
-            resolve_phone_target(std::slice::from_ref(&plain_ip), &ids, &st_after.settings.wifi_phones, &guard_a, "192.168.1.20:5555", all),
-            ("192.168.1.20:5555".into(), ExpectedHw::Exact("834ee2d7".into()))
+            resolve_phone_target(
+                std::slice::from_ref(&plain_ip),
+                &ids,
+                &st_after.settings.wifi_phones,
+                &guard_a,
+                "192.168.1.20:5555",
+                all
+            ),
+            (
+                "192.168.1.20:5555".into(),
+                ExpectedHw::Exact("834ee2d7".into())
+            )
         );
         assert_eq!(
-            find_phone(std::slice::from_ref(&usb_a), &ids, &st_after.settings.wifi_phones, &guard_a, "192.168.1.20:5555", all)
-                .unwrap()
-                .serial,
+            find_phone(
+                std::slice::from_ref(&usb_a),
+                &ids,
+                &st_after.settings.wifi_phones,
+                &guard_a,
+                "192.168.1.20:5555",
+                all
+            )
+            .unwrap()
+            .serial,
             "834ee2d7"
         );
         assert!(promote_plain_pick_to_usb(&mut st_after, "834ee2d7"));
@@ -3642,23 +4649,49 @@ mod tests {
         assert!(promote_plain_pick_to_usb(&mut st_promoted, "834ee2d7"));
         assert_eq!(st_promoted.settings.phone.as_deref(), Some("834ee2d7"));
         assert_eq!(
-            find_phone(&[plain_ip.clone(), usb_a], &ids, &st_promoted.settings.wifi_phones, &unverified, "834ee2d7", all)
-                .unwrap()
-                .serial,
+            find_phone(
+                &[plain_ip.clone(), usb_a],
+                &ids,
+                &st_promoted.settings.wifi_phones,
+                &unverified,
+                "834ee2d7",
+                all
+            )
+            .unwrap()
+            .serial,
             "834ee2d7"
         );
-        assert!(find_phone(&[plain_ip], &ids, &st_promoted.settings.wifi_phones, &unverified, "834ee2d7", all).is_none());
+        assert!(
+            find_phone(
+                &[plain_ip],
+                &ids,
+                &st_promoted.settings.wifi_phones,
+                &unverified,
+                "834ee2d7",
+                all
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn manual_wifi_connect_from_empty_list_preserves_auto_start_transition() {
-        let mut st = test_state(Settings { auto_start_camera: true, ..Settings::default() });
+        let mut st = test_state(Settings {
+            auto_start_camera: true,
+            ..Settings::default()
+        });
         let mut forgotten = Forgotten::default();
         let wifi = device("adb-1-x._adb-tls-connect._tcp", "device");
 
         // Manual Wi-Fi connection while st.devices is empty must not pre-populate st.devices:
         // on the next watcher poll, was_ready is false and now_ready is true -> auto-start fires.
-        let pinned = apply_wifi_phone(&mut st, &mut forgotten, &wifi.serial, "adb-1-x", WifiConnectInfo::default());
+        let pinned = apply_wifi_phone(
+            &mut st,
+            &mut forgotten,
+            &wifi.serial,
+            "adb-1-x",
+            WifiConnectInfo::default(),
+        );
         assert!(!pinned);
         let was_ready = st.active(&forgotten).is_some_and(Device::is_ready);
         st.devices = vec![wifi];
@@ -3670,13 +4703,20 @@ mod tests {
     fn auto_connect_starts_picked_phone_when_its_ip_transport_arrives_before_the_identity() {
         let id = "adb-1-x";
         let address = "192.168.1.20:37899";
-        let mut settings = Settings { phone: Some(id.into()), auto_start_camera: true, ..Settings::default() };
+        let mut settings = Settings {
+            phone: Some(id.into()),
+            auto_start_camera: true,
+            ..Settings::default()
+        };
         settings.remember_wifi_phone(id, None, None);
         let mut st = test_state(settings);
         let forgotten = Forgotten::default();
         st.reconcile_device_list(&[device(address, "device")], &forgotten, Instant::now());
         assert!(st.active(&forgotten).is_none());
-        let connected = vec![(address.into(), id.into()), ("192.168.1.21:37899".into(), "adb-forgotten-x".into())];
+        let connected = vec![
+            (address.into(), id.into()),
+            ("192.168.1.21:37899".into(), "adb-forgotten-x".into()),
+        ];
         let (unwanted, auto_start) = record_auto_connections(&mut st, &forgotten, connected);
         assert_eq!(unwanted, vec!["192.168.1.21:37899"]);
         assert!(auto_start);
@@ -3684,8 +4724,12 @@ mod tests {
 
     #[test]
     fn forgetting_last_streaming_phone_turns_camera_off_even_while_waiting() {
-        let serials: HashSet<String> =
-            ["adb-1-x".into(), "adb-1-x._adb-tls-connect._tcp".into(), "10.0.0.2:4001".into()].into();
+        let serials: HashSet<String> = [
+            "adb-1-x".into(),
+            "adb-1-x._adb-tls-connect._tcp".into(),
+            "10.0.0.2:4001".into(),
+        ]
+        .into();
         // Automatic mode: reconnect attempts expired and status is WaitingForDevice (no serial),
         // but last_stream_serial remembers the phone that was streaming.
         assert!(should_stop_on_forget(
@@ -3697,7 +4741,8 @@ mod tests {
         ));
         // Offline mDNS phone with ADB's " (2)" duplicate suffix still matches the canonical id
         // for both last_stream_serial and a legacy saved settings.phone pick.
-        let mdns_only: HashSet<String> = ["adb-1-x".into(), "adb-1-x._adb-tls-connect._tcp".into()].into();
+        let mdns_only: HashSet<String> =
+            ["adb-1-x".into(), "adb-1-x._adb-tls-connect._tcp".into()].into();
         assert!(should_stop_on_forget(
             true,
             false,
@@ -3712,7 +4757,13 @@ mod tests {
         };
         let picked = clear_forgotten_pick(&mut settings, &mdns_only);
         assert!(picked && settings.phone.is_none() && settings.phone_name.is_none());
-        assert!(should_stop_on_forget(true, picked, Some(&Status::WaitingForDevice), None, &mdns_only));
+        assert!(should_stop_on_forget(
+            true,
+            picked,
+            Some(&Status::WaitingForDevice),
+            None,
+            &mdns_only
+        ));
         // Forgetting an unrelated offline Wi-Fi phone leaves a live stream on another phone alone.
         let other_stream = Status::Streaming {
             serial: "usb1".into(),
@@ -3720,9 +4771,21 @@ mod tests {
             width: 1920,
             height: 1080,
         };
-        assert!(!should_stop_on_forget(true, false, Some(&other_stream), Some("usb1"), &serials));
+        assert!(!should_stop_on_forget(
+            true,
+            false,
+            Some(&other_stream),
+            Some("usb1"),
+            &serials
+        ));
         // Camera already off: nothing to stop.
-        assert!(!should_stop_on_forget(false, true, Some(&Status::WaitingForDevice), Some("10.0.0.2:4001"), &serials));
+        assert!(!should_stop_on_forget(
+            false,
+            true,
+            Some(&Status::WaitingForDevice),
+            Some("10.0.0.2:4001"),
+            &serials
+        ));
     }
 
     #[test]
@@ -3732,7 +4795,15 @@ mod tests {
         let mut settings = Settings::default();
         settings.remember_wifi_phone("adb-1-x", None, None);
         // Lone phone paired while in automatic mode stays automatic.
-        assert!(!should_pin_wifi(&settings, false, &[], &ids, all, "adb-1-x._adb-tls-connect._tcp", "adb-1-x"));
+        assert!(!should_pin_wifi(
+            &settings,
+            false,
+            &[],
+            &ids,
+            all,
+            "adb-1-x._adb-tls-connect._tcp",
+            "adb-1-x"
+        ));
         assert!(!should_pin_wifi(
             &settings,
             false,
@@ -3765,30 +4836,77 @@ mod tests {
             "adb-834ee2d7-nJE3Xk"
         ));
         // "From cable to Wi-Fi" always pins, even if USB momentarily disappeared during `adb tcpip`.
-        assert!(should_pin_wifi(&settings, true, &[], &ids, all, "10.0.0.2:5555", "10.0.0.2:5555"));
+        assert!(should_pin_wifi(
+            &settings,
+            true,
+            &[],
+            &ids,
+            all,
+            "10.0.0.2:5555",
+            "10.0.0.2:5555"
+        ));
         // Another phone attached, already pinned, or multiple remembered Wi-Fi phones: pin.
-        assert!(should_pin_wifi(&settings, false, &[device("usb1", "device")], &ids, all, "10.0.0.2:5555", "10.0.0.2:5555"));
-        let pinned = Settings { phone: Some("usb1".into()), ..settings.clone() };
-        assert!(should_pin_wifi(&pinned, false, &[], &ids, all, "adb-1-x._adb-tls-connect._tcp", "adb-1-x"));
+        assert!(should_pin_wifi(
+            &settings,
+            false,
+            &[device("usb1", "device")],
+            &ids,
+            all,
+            "10.0.0.2:5555",
+            "10.0.0.2:5555"
+        ));
+        let pinned = Settings {
+            phone: Some("usb1".into()),
+            ..settings.clone()
+        };
+        assert!(should_pin_wifi(
+            &pinned,
+            false,
+            &[],
+            &ids,
+            all,
+            "adb-1-x._adb-tls-connect._tcp",
+            "adb-1-x"
+        ));
         settings.remember_wifi_phone("adb-2-y", None, None);
-        assert!(should_pin_wifi(&settings, false, &[], &ids, all, "adb-2-y._adb-tls-connect._tcp", "adb-2-y"));
+        assert!(should_pin_wifi(
+            &settings,
+            false,
+            &[],
+            &ids,
+            all,
+            "adb-2-y._adb-tls-connect._tcp",
+            "adb-2-y"
+        ));
     }
 
     #[test]
     fn wifi_pick_matching_uses_canonical_mdns_duplicate_rules() {
         assert!(matches_wifi_pick(Some("adb-1-x"), "adb-1-x"));
-        assert!(matches_wifi_pick(Some("adb-1-x._adb-tls-connect._tcp"), "adb-1-x"));
+        assert!(matches_wifi_pick(
+            Some("adb-1-x._adb-tls-connect._tcp"),
+            "adb-1-x"
+        ));
         assert!(matches_wifi_pick(Some("adb-1-x (2)"), "adb-1-x"));
-        assert!(matches_wifi_pick(Some("adb-1-x (2)._adb-tls-connect._tcp"), "adb-1-x"));
+        assert!(matches_wifi_pick(
+            Some("adb-1-x (2)._adb-tls-connect._tcp"),
+            "adb-1-x"
+        ));
         // Non-numeric parenthetical suffixes are NOT stripped by ADB's duplicate rule.
         assert!(!matches_wifi_pick(Some("adb-1-x (work)"), "adb-1-x"));
-        assert!(!matches_wifi_pick(Some("adb-1-x (work)._adb-tls-connect._tcp"), "adb-1-x"));
+        assert!(!matches_wifi_pick(
+            Some("adb-1-x (work)._adb-tls-connect._tcp"),
+            "adb-1-x"
+        ));
         assert!(!matches_wifi_pick(None, "adb-1-x"));
     }
 
     #[test]
     fn other_ip_same_port() {
-        assert_eq!(with_ip("26.26.26.1:37075", "192.168.3.237").as_deref(), Some("192.168.3.237:37075"));
+        assert_eq!(
+            with_ip("26.26.26.1:37075", "192.168.3.237").as_deref(),
+            Some("192.168.3.237:37075")
+        );
         assert_eq!(with_ip("192.168.3.237:37075", "192.168.3.237"), None);
         assert_eq!(with_ip("26.26.26.1", "192.168.3.237"), None);
         assert_eq!(with_ip("26.26.26.1:", "192.168.3.237"), None);
@@ -3797,8 +4915,14 @@ mod tests {
 
     #[test]
     fn cable_phone_is_the_paired_one() {
-        assert_eq!(usb_phone_for(Some("adb-834ee2d7-nJE3Xk"), &["R58N", "834ee2d7"]), Some("834ee2d7"));
-        assert_eq!(usb_phone_for(Some("adb-834ee2d7-nJE3Xk"), &["834ee2"]), None);
+        assert_eq!(
+            usb_phone_for(Some("adb-834ee2d7-nJE3Xk"), &["R58N", "834ee2d7"]),
+            Some("834ee2d7")
+        );
+        assert_eq!(
+            usb_phone_for(Some("adb-834ee2d7-nJE3Xk"), &["834ee2"]),
+            None
+        );
         assert_eq!(usb_phone_for(Some("adb-834ee2d7-nJE3Xk"), &["R58N"]), None);
         assert_eq!(usb_phone_for(None, &["R58N"]), Some("R58N"));
         assert_eq!(usb_phone_for(None, &["R58N", "834ee2d7"]), None);
@@ -3867,13 +4991,30 @@ mod tests {
                 vcam.connected
             }
             fn create_vcam(&mut self, w: u32, h: u32) -> Result<FakeVcam, String> {
-                assert!(self.state.try_lock().is_ok(), "state mutex must be released while creating vcam");
+                assert!(
+                    self.state.try_lock().is_ok(),
+                    "state mutex must be released while creating vcam"
+                );
                 if let Some(flag) = &self.old_dropped {
-                    assert!(*flag.borrow(), "old vcam must be dropped before creating new size");
+                    assert!(
+                        *flag.borrow(),
+                        "old vcam must be dropped before creating new size"
+                    );
                 }
-                assert!(self.published.is_empty(), "must not publish before create completes");
-                match self.create_result.take().expect("unexpected create_vcam call") {
-                    Ok(()) => Ok(FakeVcam { size: (w, h), connected: false, dropped: None }),
+                assert!(
+                    self.published.is_empty(),
+                    "must not publish before create completes"
+                );
+                match self
+                    .create_result
+                    .take()
+                    .expect("unexpected create_vcam call")
+                {
+                    Ok(()) => Ok(FakeVcam {
+                        size: (w, h),
+                        connected: false,
+                        dropped: None,
+                    }),
                     Err(msg) => Err(msg),
                 }
             }
@@ -3899,7 +5040,11 @@ mod tests {
         let dropped = Rc::new(RefCell::new(false));
         let mut host = TestRebuild {
             state: &state,
-            old_vcam: Some(FakeVcam { size: (1920, 1080), connected: true, dropped: Some(dropped.clone()) }),
+            old_vcam: Some(FakeVcam {
+                size: (1920, 1080),
+                connected: true,
+                dropped: Some(dropped.clone()),
+            }),
             old_dropped: Some(dropped),
             create_result: Some(Ok(())),
             published: Vec::new(),
@@ -3909,7 +5054,13 @@ mod tests {
         run_rebuild(&state, state.lock().unwrap(), true, &mut host);
         assert_eq!(host.started, Some((Some((1080, 1920)), false)));
         assert!(!host.preview_cleared);
-        assert_eq!(host.published, vec![Some(Notice::SizeChanged { width: 1080, height: 1920 })]);
+        assert_eq!(
+            host.published,
+            vec![Some(Notice::SizeChanged {
+                width: 1080,
+                height: 1920
+            })]
+        );
         assert!(state.lock().unwrap().camera_on);
 
         // Connected resize fails with Busy: SizeChanged is never published; only StartFailed is published.
@@ -3920,7 +5071,11 @@ mod tests {
         let state = Mutex::new(st);
         let mut host = TestRebuild {
             state: &state,
-            old_vcam: Some(FakeVcam { size: (1920, 1080), connected: true, dropped: None }),
+            old_vcam: Some(FakeVcam {
+                size: (1920, 1080),
+                connected: true,
+                dropped: None,
+            }),
             old_dropped: None,
             create_result: Some(Err("camera busy".into())),
             published: Vec::new(),
@@ -3930,7 +5085,12 @@ mod tests {
         run_rebuild(&state, state.lock().unwrap(), true, &mut host);
         assert!(host.started.is_none());
         assert!(host.preview_cleared);
-        assert_eq!(host.published, vec![Some(Notice::StartFailed { message: "camera busy".into() })]);
+        assert_eq!(
+            host.published,
+            vec![Some(Notice::StartFailed {
+                message: "camera busy".into()
+            })]
+        );
         let st = state.lock().unwrap();
         assert!(!st.camera_on);
         assert!(st.status.is_none());
@@ -3943,7 +5103,11 @@ mod tests {
         let state = Mutex::new(st);
         let mut host = TestRebuild {
             state: &state,
-            old_vcam: Some(FakeVcam { size: (1920, 1080), connected: true, dropped: None }),
+            old_vcam: Some(FakeVcam {
+                size: (1920, 1080),
+                connected: true,
+                dropped: None,
+            }),
             old_dropped: None,
             create_result: Some(Err("camera busy".into())),
             published: Vec::new(),
@@ -3952,7 +5116,12 @@ mod tests {
         };
         run_rebuild(&state, state.lock().unwrap(), true, &mut host);
         assert_eq!(host.started, Some((None, false)));
-        assert_eq!(host.published, vec![Some(Notice::StartFailed { message: "camera busy".into() })]);
+        assert_eq!(
+            host.published,
+            vec![Some(Notice::StartFailed {
+                message: "camera busy".into()
+            })]
+        );
         assert!(!state.lock().unwrap().camera_on);
 
         // Same-size reuse keeps last frame and preserves any prior notice (e.g. LensHidden).
@@ -3962,7 +5131,11 @@ mod tests {
         let state = Mutex::new(st);
         let mut host = TestRebuild {
             state: &state,
-            old_vcam: Some(FakeVcam { size: (1920, 1080), connected: true, dropped: None }),
+            old_vcam: Some(FakeVcam {
+                size: (1920, 1080),
+                connected: true,
+                dropped: None,
+            }),
             old_dropped: None,
             create_result: None,
             published: Vec::new(),
@@ -3972,6 +5145,9 @@ mod tests {
         run_rebuild(&state, state.lock().unwrap(), true, &mut host);
         assert_eq!(host.started, Some((Some((1920, 1080)), true)));
         assert!(!host.preview_cleared);
-        assert_eq!(host.published, vec![Some(Notice::LensHidden { id: "4".into() })]);
+        assert_eq!(
+            host.published,
+            vec![Some(Notice::LensHidden { id: "4".into() })]
+        );
     }
 }

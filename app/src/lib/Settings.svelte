@@ -3,7 +3,7 @@
   import { onMount } from "svelte";
   import { ArrowLeft, ChevronRight, ExternalLink, Languages, LoaderCircle, RotateCcw } from "@lucide/svelte";
   import * as api from "./api";
-  import type { MicSource, Snapshot, UpdateView } from "./api";
+  import type { DataSaver, MicSource, Snapshot, UpdateView } from "./api";
   import { t, LANGUAGES } from "./i18n";
   import type { Key } from "./locales/en";
   import { gainDb, LOUD_GAIN_DB, micAppName, type MicMeter } from "./status";
@@ -108,6 +108,14 @@
     if (outcome === "installed") await api.refreshMicDevices();
   }
 
+  const DATA_SAVER_MB: Record<Exclude<DataSaver, "off">, number> = { maximum: 2, balanced: 4, smoother: 8 };
+  const dataSaverOptions = $derived(
+    (["off", "maximum", "balanced", "smoother"] as DataSaver[]).map((v) => ({
+      value: v,
+      label: v === "off" ? t("set.dataSaver.off") : `${t(`set.dataSaver.${v}`)} · ${t("set.dataSaver.mbPerMin", { mb: DATA_SAVER_MB[v] })}`,
+    })),
+  );
+
   const SOURCES = {
     auto: ["set.mic.source.auto", "set.mic.source.auto.hint"],
     mic: ["set.mic.source.mic", "set.mic.source.mic.hint"],
@@ -178,6 +186,17 @@
   <section class="section">
     <h2>{t("set.video")}</h2>
     <div class="card">
+      <div class="row stack">
+        <span class="row-text">
+          <span>{t("set.dataSaver")}</span>
+          <span class="row-hint">{t("set.dataSaver.hint")}</span>
+        </span>
+        <Select
+          label={t("set.dataSaver")}
+          value={s.dataSaver}
+          onchange={(v) => api.updateSettings({ dataSaver: v as DataSaver })}
+          options={dataSaverOptions} />
+      </div>
       <Toggle
         label={`${t("set.bitrate")}: ${t("set.bitrate.auto")}`}
         hint={t("set.bitrate.hint")}

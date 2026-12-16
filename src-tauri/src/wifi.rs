@@ -49,13 +49,35 @@ pub fn mdns_serial(name: &str) -> String {
 /// Whether a remembered Wi-Fi phone or serial is on plain TCP adb ("from cable", port 5555)
 /// rather than paired TLS, which uses an mDNS name or a random port.
 pub fn is_plain(id: &str) -> bool {
-    !id.starts_with("adb-") && id.rsplit_once(':').is_some_and(|(_, port)| port == TCPIP_PORT.to_string())
+    !id.starts_with("adb-")
+        && id
+            .rsplit_once(':')
+            .is_some_and(|(_, port)| port == TCPIP_PORT.to_string())
 }
 
 /// Whether a saved `settings.phone` id refers to a Wi-Fi phone (mDNS name or `ip:port`) rather
 /// than a USB serial.
 pub fn is_wifi_id(id: &str) -> bool {
     id.contains(':') || id.starts_with("adb-")
+}
+
+/// Whether an ADB serial reaches the phone over Tailscale: a `100.64.0.0/10` address
+/// (the CGNAT range Tailscale assigns, e.g. `100.64.5.123:5555`) or a MagicDNS name
+/// ending in `.ts.net` before the port.
+pub fn is_tailscale_serial(serial: &str) -> bool {
+    let host = serial.rsplit_once(':').map_or(serial, |(host, _)| host);
+    if host.ends_with(".ts.net") {
+        return true;
+    }
+    let mut octets = host.split('.');
+    let (Some(first), Some(second)) = (octets.next(), octets.next()) else {
+        return false;
+    };
+    if octets.count() != 2 {
+        return false;
+    }
+    let parse = |s: &str| s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse::<u32>().ok()).flatten();
+    matches!((parse(first), parse(second)), (Some(100), Some(64..=127)))
 }
 
 /// What the QR code on the PC tells the phone: which mDNS name to announce while pairing and
@@ -68,7 +90,10 @@ pub struct QrPairing {
 
 impl QrPairing {
     pub fn new() -> Self {
-        Self { name: format!("plugcam-{}", random_text(8)), password: random_text(10) }
+        Self {
+            name: format!("plugcam-{}", random_text(8)),
+            password: random_text(10),
+        }
     }
 
     pub fn payload(&self) -> String {
@@ -77,7 +102,8 @@ impl QrPairing {
 
     /// The QR code as an SVG image drawn with `currentColor` on a transparent background.
     pub fn svg(&self) -> String {
-        let code = qrcode::QrCode::new(self.payload().as_bytes()).expect("short payload always fits");
+        let code =
+            qrcode::QrCode::new(self.payload().as_bytes()).expect("short payload always fits");
         let width = code.width();
         let quiet = 2;
         let size = width + 2 * quiet;
@@ -104,7 +130,10 @@ impl Default for QrPairing {
 fn random_text(len: usize) -> String {
     let mut bytes = vec![0u8; len];
     getrandom::fill(&mut bytes).expect("the OS random generator works");
-    bytes.iter().map(|b| QR_ALPHABET[*b as usize % QR_ALPHABET.len()] as char).collect()
+    bytes
+        .iter()
+        .map(|b| QR_ALPHABET[*b as usize % QR_ALPHABET.len()] as char)
+        .collect()
 }
 
 /// Where to `adb connect` a phone we knew under `serial`: `ip:port` serials are the address;
@@ -156,11 +185,13 @@ pub fn reconnect(adb: &Adb, serial: &str, go_on: &impl Fn() -> bool) -> Option<S
 /// Whether adb still reaches the phone. A Wi-Fi link that died quietly stays listed as
 /// `device` for a while, but commands on it hang.
 pub fn is_alive(adb: &Adb, serial: &str) -> bool {
-    adb.output(Some(serial), &["shell", "echo", "ok"], ALIVE_TIMEOUT).is_ok_and(|o| o.success && o.stdout.trim() == "ok")
+    adb.output(Some(serial), &["shell", "echo", "ok"], ALIVE_TIMEOUT)
+        .is_ok_and(|o| o.success && o.stdout.trim() == "ok")
 }
 
 fn is_ready(adb: &Adb, serial: &str) -> bool {
-    adb.devices().is_ok_and(|list| list.iter().any(|d| d.serial == serial && d.is_ready()))
+    adb.devices()
+        .is_ok_and(|list| list.iter().any(|d| d.serial == serial && d.is_ready()))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -197,17 +228,32 @@ mod tests {
 
     #[test]
     fn mdns_serials() {
-        assert_eq!(mdns_name("adb-834ee2d7-Xy1AbC._adb-tls-connect._tcp"), Some("adb-834ee2d7-Xy1AbC"));
-        assert_eq!(mdns_name("adb-834ee2d7-Xy1AbC (2)._adb-tls-connect._tcp"), Some("adb-834ee2d7-Xy1AbC"));
-        assert_eq!(mdns_name("adb-834ee2d7-Xy1AbC (12)._adb-tls-connect._tcp"), Some("adb-834ee2d7-Xy1AbC"));
-        assert_eq!(mdns_name("adb-834ee2d7-Xy1AbC (x)._adb-tls-connect._tcp"), Some("adb-834ee2d7-Xy1AbC (x)"));
+        assert_eq!(
+            mdns_name("adb-834ee2d7-Xy1AbC._adb-tls-connect._tcp"),
+            Some("adb-834ee2d7-Xy1AbC")
+        );
+        assert_eq!(
+            mdns_name("adb-834ee2d7-Xy1AbC (2)._adb-tls-connect._tcp"),
+            Some("adb-834ee2d7-Xy1AbC")
+        );
+        assert_eq!(
+            mdns_name("adb-834ee2d7-Xy1AbC (12)._adb-tls-connect._tcp"),
+            Some("adb-834ee2d7-Xy1AbC")
+        );
+        assert_eq!(
+            mdns_name("adb-834ee2d7-Xy1AbC (x)._adb-tls-connect._tcp"),
+            Some("adb-834ee2d7-Xy1AbC (x)")
+        );
         assert_eq!(mdns_name("192.168.1.20:5555"), None);
         assert_eq!(mdns_name("834ee2d7"), None);
     }
 
     #[test]
     fn qr_payload_is_android_studio_format() {
-        let q = QrPairing { name: "plugcam-abcd2345".into(), password: "pass23word".into() };
+        let q = QrPairing {
+            name: "plugcam-abcd2345".into(),
+            password: "pass23word".into(),
+        };
         assert_eq!(q.payload(), "WIFI:T:ADB;S:plugcam-abcd2345;P:pass23word;;");
         let svg = q.svg();
         assert!(svg.starts_with("<svg") && svg.contains("currentColor") && svg.ends_with("</svg>"));
@@ -224,7 +270,27 @@ mod tests {
 
     #[test]
     fn mdns_serial_round_trip() {
-        assert_eq!(mdns_name(&mdns_serial("adb-834ee2d7-Xy1AbC")), Some("adb-834ee2d7-Xy1AbC"));
+        assert_eq!(
+            mdns_name(&mdns_serial("adb-834ee2d7-Xy1AbC")),
+            Some("adb-834ee2d7-Xy1AbC")
+        );
+    }
+
+    #[test]
+    fn tailscale_serials() {
+        assert!(is_tailscale_serial("100.64.5.123:5555"));
+        assert!(is_tailscale_serial("100.127.255.255:37123"));
+        assert!(is_tailscale_serial(
+            "infinix-note-40.tail71029c.ts.net:5555"
+        ));
+        assert!(!is_tailscale_serial("100.63.255.255:5555"));
+        assert!(!is_tailscale_serial("100.128.0.1:5555"));
+        assert!(!is_tailscale_serial("192.168.1.20:5555"));
+        assert!(!is_tailscale_serial(
+            "adb-834ee2d7-nJE3Xk._adb-tls-connect._tcp"
+        ));
+        assert!(!is_tailscale_serial("834ee2d7"));
+        assert!(!is_tailscale_serial("evil.ts.net.evil.com:5555"));
     }
 
     #[test]

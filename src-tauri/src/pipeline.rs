@@ -25,6 +25,7 @@ use crate::frame::{ColorAdjust, Crop, FrameConverter, FrameError, Nv12Frame};
 use crate::preview::{PreviewSlot, preview_size};
 use crate::scrcpy::protocol::{self, AudioHeader, ControlMessage, PacketHead};
 use crate::scrcpy::server::{self, CameraParams, MicSource, ServerError, Session, SessionConfig};
+use crate::settings::{DataSaver, OutputAspect};
 use crate::vcam::VirtualCamera;
 use crate::wifi;
 
@@ -98,6 +99,11 @@ pub struct PipelineConfig {
     /// Hardware-serial guard applied when streaming or reconnecting a plain-TCP (`ip:5555`) serial.
     pub expected_hw: ExpectedHw,
     pub params: Option<CameraParams>,
+    /// Profile capping the phone encoder while the phone is reached over Tailscale;
+    /// see `Settings::data_saver`.
+    pub data_saver: DataSaver,
+    /// Output shape the data saver scales its capture target to.
+    pub output_aspect: OutputAspect,
     pub mic: Option<PipelineMic>,
     pub keep_last_frame: bool,
     pub mirror: bool,
@@ -133,26 +139,50 @@ pub enum AudioStatus {
     Live,
     Silent,
     Unsupported,
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
     Reconnecting,
-    DeviceLost { name: String },
-    CableBusy { app: String },
+    DeviceLost {
+        name: String,
+    },
+    CableBusy {
+        app: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Status {
     WaitingForDevice,
-    Connecting { serial: String },
-    Streaming { serial: String, device: String, width: u32, height: u32 },
-    Listening { serial: String, device: String },
+    Connecting {
+        serial: String,
+    },
+    Streaming {
+        serial: String,
+        device: String,
+        width: u32,
+        height: u32,
+    },
+    Listening {
+        serial: String,
+        device: String,
+    },
     /// A Wi-Fi phone stopped answering; the camera keeps the last picture while it is
     /// connected again.
-    Reconnecting { serial: String, attempt: u32, tries: u32 },
+    Reconnecting {
+        serial: String,
+        attempt: u32,
+        tries: u32,
+    },
     /// The selected camera streams nothing; retrying will not help (and may upset the
     /// phone's camera service for a while, docs/stage2.md).
-    NoPicture { serial: String },
-    Error { message: String },
+    NoPicture {
+        serial: String,
+    },
+    Error {
+        message: String,
+    },
     Stopped,
 }
 
@@ -193,8 +223,16 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    pub fn start(config: PipelineConfig, vcam: Option<VirtualCamera>, on_status: impl Fn(&Status) + Send + 'static) -> Self {
-        assert_eq!(config.params.is_some(), vcam.is_some(), "video needs both camera parameters and a virtual camera");
+    pub fn start(
+        config: PipelineConfig,
+        vcam: Option<VirtualCamera>,
+        on_status: impl Fn(&Status) + Send + 'static,
+    ) -> Self {
+        assert_eq!(
+            config.params.is_some(),
+            vcam.is_some(),
+            "video needs both camera parameters and a virtual camera"
+        );
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             mirror: AtomicBool::new(config.mirror),
@@ -212,14 +250,20 @@ impl Pipeline {
             .name("pipeline".into())
             .spawn(move || run(config, vcam, &thread_shared, on_status))
             .expect("spawn pipeline thread");
-        Self { shared, thread: Some(thread) }
+        Self {
+            shared,
+            thread: Some(thread),
+        }
     }
 
     /// Torch and zoom; fails when no phone is streaming.
     pub fn send_control(&self, msg: ControlMessage) -> io::Result<()> {
         match self.shared.control.lock().unwrap().as_mut() {
             Some(s) => s.write_all(&msg.serialize()),
-            None => Err(io::Error::new(io::ErrorKind::NotConnected, "no phone is streaming")),
+            None => Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "no phone is streaming",
+            )),
         }
     }
 
@@ -273,7 +317,12 @@ impl Drop for Pipeline {
     }
 }
 
-fn run(config: PipelineConfig, vcam: Option<VirtualCamera>, shared: &Shared, on_status: impl Fn(&Status)) -> Option<VirtualCamera> {
+fn run(
+    config: PipelineConfig,
+    vcam: Option<VirtualCamera>,
+    shared: &Shared,
+    on_status: impl Fn(&Status),
+) -> Option<VirtualCamera> {
     let mut last_status = None;
     let mut status = |s: Status| {
         if last_status.as_ref() != Some(&s) {
@@ -290,7 +339,9 @@ fn run(config: PipelineConfig, vcam: Option<VirtualCamera>, shared: &Shared, on_
         }
     };
 
-    let mut video = vcam.as_ref().map(|vcam| VideoOutput::new(vcam, config.keep_last_frame));
+    let mut video = vcam
+        .as_ref()
+        .map(|vcam| VideoOutput::new(vcam, config.keep_last_frame));
     let mut vcam_gate = VcamGate::default();
     if let Some(mic) = &config.mic {
         (mic.on_audio)(AudioStatus::Starting);
@@ -330,8 +381,9 @@ fn run(config: PipelineConfig, vcam: Option<VirtualCamera>, shared: &Shared, on_
             }
         };
         let serial = device.serial.clone();
-        let (allowed, session_hw) =
-            plain_start_allowed(&device, &expected_hw, || config.adb.hw_serial(&serial, wifi::QUICK_TIMEOUT));
+        let (allowed, session_hw) = plain_start_allowed(&device, &expected_hw, || {
+            config.adb.hw_serial(&serial, wifi::QUICK_TIMEOUT)
+        });
         if !allowed {
             log::warn!("refusing plain-TCP {serial}: handset identity does not match picked phone");
             invalidate_transport_guard(&mut shared.target.lock().unwrap(), &serial, &expected_hw);
@@ -346,16 +398,43 @@ fn run(config: PipelineConfig, vcam: Option<VirtualCamera>, shared: &Shared, on_
             last_serial = Some(serial.clone());
         }
         let mut camera = config.params.clone();
-        if wifi && let Some(camera) = &mut camera {
+        let mut mic = config.mic.as_ref().map(|mic| mic.source);
+        // The phone-side encoder streams far less over the metered link; nothing the PC
+        // does after decode can undo bytes already sent. The adaptive Wi-Fi rate (floor
+        // 2 Mbit/s) must not override the data saver cap, and raw PCM mic audio is not
+        // sent in saver mode.
+        let (saver_camera, saver_mic) = session_streams(
+            &serial,
+            config.data_saver,
+            config.output_aspect,
+            camera.clone(),
+            mic,
+        );
+        let saver_applies = saver_camera != camera;
+        camera = saver_camera;
+        mic = saver_mic;
+        if !saver_applies
+            && wifi
+            && let Some(camera) = &mut camera
+        {
             camera.key_frame_interval = Some(WIFI_KEY_FRAME_INTERVAL);
             camera.bit_rate = Some(wifi_rate.current);
         }
-        let bitrate = camera.as_ref().and_then(|camera| camera.bit_rate).unwrap_or_default();
-        let capture = SessionConfig { camera, mic: config.mic.as_ref().map(|mic| mic.source) };
+        let bitrate = camera
+            .as_ref()
+            .and_then(|camera| camera.bit_rate)
+            .unwrap_or_default();
+        let capture = SessionConfig { camera, mic };
 
-        status(Status::Connecting { serial: serial.clone() });
+        status(Status::Connecting {
+            serial: serial.clone(),
+        });
         let started = Instant::now();
-        let mut progress = SessionProgress { serial: &serial, delivered: false, vcam_gate: &mut vcam_gate };
+        let mut progress = SessionProgress {
+            serial: &serial,
+            delivered: false,
+            vcam_gate: &mut vcam_gate,
+        };
         let result = match server::start(&config.adb, &serial, &config.server_file, &capture) {
             Ok(session) => {
                 if let Some(on_zoom) = &config.on_zoom {
@@ -364,8 +443,19 @@ fn run(config: PipelineConfig, vcam: Option<VirtualCamera>, shared: &Shared, on_
                 }
                 shared.stats.lock().unwrap().bitrate = bitrate;
 
-                let link = Link { wifi, can_slow_down: wifi && wifi_rate.can_slow_down() };
-                let result = stream_session(&session, video.as_mut(), link, &config, shared, &mut status, &mut progress);
+                let link = Link {
+                    wifi,
+                    can_slow_down: wifi && wifi_rate.can_slow_down(),
+                };
+                let result = stream_session(
+                    &session,
+                    video.as_mut(),
+                    link,
+                    &config,
+                    shared,
+                    &mut status,
+                    &mut progress,
+                );
 
                 for socket in [&shared.video, &shared.audio, &shared.control] {
                     *socket.lock().unwrap() = None;
@@ -424,11 +514,20 @@ fn run(config: PipelineConfig, vcam: Option<VirtualCamera>, shared: &Shared, on_
         }
 
         // Wi-Fi: keep the last picture while trying to get the stream back.
-        let streamed = if progress.delivered { started.elapsed() } else { Duration::ZERO };
-        wifi_failures = if streamed >= SHORT_SESSION { 0 } else { wifi_failures + 1 };
+        let streamed = if progress.delivered {
+            started.elapsed()
+        } else {
+            Duration::ZERO
+        };
+        wifi_failures = if streamed >= SHORT_SESSION {
+            0
+        } else {
+            wifi_failures + 1
+        };
         // A phone that left the network says nothing about what the network can carry. A phone
         // that is no longer wanted is not asked.
-        let alive = !matches!(result, Err(StreamEnd::Broken(_))) || (wanted(&serial) && wifi::is_alive(&config.adb, &serial));
+        let alive = !matches!(result, Err(StreamEnd::Broken(_)))
+            || (wanted(&serial) && wifi::is_alive(&config.adb, &serial));
         if video.is_some() {
             let congested = match &result {
                 Err(StreamEnd::Congested) => true,
@@ -448,9 +547,21 @@ fn run(config: PipelineConfig, vcam: Option<VirtualCamera>, shared: &Shared, on_
             }
             Err(StreamEnd::Broken(_)) if !alive => {
                 let still_wanted = || !stopped() && wanted(&serial);
-                match bring_back(&config.adb, &serial, session_hw.as_deref(), &mut status, &pause, &still_wanted) {
+                match bring_back(
+                    &config.adb,
+                    &serial,
+                    session_hw.as_deref(),
+                    &mut status,
+                    &pause,
+                    &still_wanted,
+                ) {
                     Some(back) => {
-                        follow_serial(&mut shared.target.lock().unwrap(), &serial, &back, session_hw.as_deref());
+                        follow_serial(
+                            &mut shared.target.lock().unwrap(),
+                            &serial,
+                            &back,
+                            session_hw.as_deref(),
+                        );
                         last_serial = Some(back.clone()); // the same phone: keep its bit rate
                         if back != serial
                             && let Some(on_serial) = &config.on_serial
@@ -464,7 +575,11 @@ fn run(config: PipelineConfig, vcam: Option<VirtualCamera>, shared: &Shared, on_
                     None => {
                         // Wait for it like for any phone; the app keeps looking for it.
                         // A temporary Transport-bound pick ends when its live transport dies.
-                        invalidate_transport_guard(&mut shared.target.lock().unwrap(), &serial, &expected_hw);
+                        invalidate_transport_guard(
+                            &mut shared.target.lock().unwrap(),
+                            &serial,
+                            &expected_hw,
+                        );
                         if let Some(video) = &mut video {
                             video.dim();
                         }
@@ -489,6 +604,38 @@ fn run(config: PipelineConfig, vcam: Option<VirtualCamera>, shared: &Shared, on_
     vcam
 }
 
+/// The streams of one session: on Tailscale with a data saver profile the phone encoder
+/// is capped and the microphone is not sent (raw PCM would dominate the budget).
+fn session_streams(
+    serial: &str,
+    saver: DataSaver,
+    aspect: OutputAspect,
+    camera: Option<CameraParams>,
+    mic: Option<MicSource>,
+) -> (Option<CameraParams>, Option<MicSource>) {
+    if saver == DataSaver::Off || !wifi::is_tailscale_serial(serial) {
+        return (camera, mic);
+    }
+    let Some(mut camera) = camera else {
+        return (None, mic);
+    };
+    let (tw, th) = saver.capture_size(aspect);
+    if let Some((w, h)) = camera.size {
+        let scale = (tw as f64 / w.max(1) as f64).min(th as f64 / h.max(1) as f64);
+        if scale < 1.0 {
+            camera.size = Some((
+                ((w as f64 * scale / 2.0).round() * 2.0).max(2.0) as u32,
+                ((h as f64 * scale / 2.0).round() * 2.0).max(2.0) as u32,
+            ));
+        }
+    }
+    camera.fps = saver.capture_fps().min(camera.fps.max(1));
+    camera.high_speed = false;
+    camera.bit_rate = Some(saver.bit_rate());
+    camera.key_frame_interval = Some(saver.key_frame_interval());
+    (Some(camera), None)
+}
+
 /// Connects a Wi-Fi phone that stopped answering again, a few times, as long as it is still
 /// wanted. Returns its serial once it is back and (for plain TCP) confirmed to be the same handset.
 fn bring_back(
@@ -503,15 +650,23 @@ fn bring_back(
         if !still_wanted() {
             return None;
         }
-        status(Status::Reconnecting { serial: serial.to_string(), attempt, tries: RECONNECT_TRIES });
+        status(Status::Reconnecting {
+            serial: serial.to_string(),
+            attempt,
+            tries: RECONNECT_TRIES,
+        });
         if let Some(back) = wifi::reconnect(adb, serial, still_wanted) {
             if !still_wanted() {
                 // Forgotten while it was being connected.
                 let _ = adb.disconnect_within(&back, wifi::QUICK_TIMEOUT);
                 return None;
             }
-            if !plain_reconnect_allowed(&back, session_hw, || adb.hw_serial(&back, wifi::QUICK_TIMEOUT)) {
-                log::warn!("refusing plain-TCP reconnect on {back}: handset identity does not match");
+            if !plain_reconnect_allowed(&back, session_hw, || {
+                adb.hw_serial(&back, wifi::QUICK_TIMEOUT)
+            }) {
+                log::warn!(
+                    "refusing plain-TCP reconnect on {back}: handset identity does not match"
+                );
                 return None;
             }
             log::info!("{serial} is back as {back}");
@@ -554,7 +709,11 @@ fn plain_start_allowed(
 
 /// Demotes a temporary `ExpectedHw::Transport` guard to `ExpectedHw::Unverified` once that
 /// transport has ended or been replaced, so the outer loop cannot stream a replacement handset.
-fn invalidate_transport_guard(target: &mut (Option<String>, ExpectedHw), serial: &str, used: &ExpectedHw) {
+fn invalidate_transport_guard(
+    target: &mut (Option<String>, ExpectedHw),
+    serial: &str,
+    used: &ExpectedHw,
+) {
     if let ExpectedHw::Transport(tid) = used
         && target.0.as_deref() == Some(serial)
         && matches!(&target.1, ExpectedHw::Transport(cur) if cur == tid)
@@ -582,7 +741,12 @@ fn plain_reconnect_allowed(
 /// A phone came back as `new`: if it was the preferred one (or the controller temporarily pointed
 /// `preferred` at its USB serial while plain TCP was away), it still is. Any other preferred phone
 /// (or none: automatic) stays as it was.
-fn follow_serial(target: &mut (Option<String>, ExpectedHw), old: &str, new: &str, session_hw: Option<&str>) {
+fn follow_serial(
+    target: &mut (Option<String>, ExpectedHw),
+    old: &str,
+    new: &str,
+    session_hw: Option<&str>,
+) {
     if target.0.as_deref() == Some(old) {
         target.0 = Some(new.to_string());
     } else if wifi::is_plain(new)
@@ -607,7 +771,11 @@ struct WifiRate {
 impl WifiRate {
     fn new(user: Option<u32>) -> Self {
         let top = user.unwrap_or(WIFI_START_BITRATE).min(WIFI_START_BITRATE);
-        Self { current: top, top, clean: Duration::ZERO }
+        Self {
+            current: top,
+            top,
+            clean: Duration::ZERO,
+        }
     }
 
     fn can_slow_down(&self) -> bool {
@@ -621,7 +789,8 @@ impl WifiRate {
         if congested {
             self.clean = Duration::ZERO;
             if self.can_slow_down() {
-                self.current = ((self.current as f64 * WIFI_SLOWDOWN).round() as u32).max(WIFI_MIN_BITRATE);
+                self.current =
+                    ((self.current as f64 * WIFI_SLOWDOWN).round() as u32).max(WIFI_MIN_BITRATE);
             }
         } else {
             self.clean += streamed;
@@ -631,7 +800,11 @@ impl WifiRate {
             }
         }
         if self.current != old {
-            log::info!("Wi-Fi bit rate {:.1} → {:.1} Mbit/s", old as f32 / 1e6, self.current as f32 / 1e6);
+            log::info!(
+                "Wi-Fi bit rate {:.1} → {:.1} Mbit/s",
+                old as f32 / 1e6,
+                self.current as f32 / 1e6
+            );
         }
     }
 }
@@ -641,7 +814,9 @@ impl WifiRate {
 fn retry_delay(failures: u32) -> Duration {
     match failures {
         0 | 1 => Duration::from_millis(500),
-        n => RETRY_DELAY.saturating_mul(1 << (n - 2).min(8)).min(NO_PICTURE_RETRY_DELAY),
+        n => RETRY_DELAY
+            .saturating_mul(1 << (n - 2).min(8))
+            .min(NO_PICTURE_RETRY_DELAY),
     }
 }
 
@@ -660,7 +835,11 @@ impl From<String> for StreamEnd {
 
 /// The phone to stream from: `preferred` only when it is ready (never traded for another one),
 /// or with `None`, the first ready phone, USB first.
-fn pick_device(adb: &Adb, preferred: Option<&str>, wanted: &impl Fn(&str) -> bool) -> Result<Option<Device>, String> {
+fn pick_device(
+    adb: &Adb,
+    preferred: Option<&str>,
+    wanted: &impl Fn(&str) -> bool,
+) -> Result<Option<Device>, String> {
     let mut devices = adb.devices().map_err(|e| e.to_string())?;
     devices.retain(|d| wanted(&d.serial));
     Ok(adb::choose(&devices, preferred).cloned())
@@ -682,7 +861,9 @@ struct SessionProgress<'a> {
 fn unavailable_audio(header: AudioHeader) -> AudioStatus {
     match header {
         AudioHeader::Disabled => AudioStatus::Unsupported,
-        _ => AudioStatus::Failed { message: ServerError::Audio(header).to_string() },
+        _ => AudioStatus::Failed {
+            message: ServerError::Audio(header).to_string(),
+        },
     }
 }
 
@@ -700,7 +881,11 @@ fn stream_session(
         (&shared.audio, &session.audio),
         (&shared.control, &session.control),
     ] {
-        *slot.lock().unwrap() = socket.as_ref().map(TcpStream::try_clone).transpose().map_err(|e| e.to_string())?;
+        *slot.lock().unwrap() = socket
+            .as_ref()
+            .map(TcpStream::try_clone)
+            .transpose()
+            .map_err(|e| e.to_string())?;
     }
     let mic = config.mic.as_ref();
     let audio = mic.zip(session.audio.as_ref());
@@ -708,7 +893,10 @@ fn stream_session(
         let (mic, socket) = audio.expect("an audio-only session has a raw PCM socket");
         return read_audio_socket(socket, mic, link, &shared.stop, || {
             progress.delivered = true;
-            status(Status::Listening { serial: progress.serial.to_string(), device: session.device_name.clone() });
+            status(Status::Listening {
+                serial: progress.serial.to_string(),
+                device: session.device_name.clone(),
+            });
             (mic.on_audio)(AudioStatus::Live);
         })
         .map_err(|e| format!("audio stream ended: {e}").into());
@@ -723,22 +911,28 @@ fn stream_session(
 
     let stop_audio = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        let reader = std::thread::Builder::new().name("audio-reader".into()).spawn_scoped(scope, || {
-            let result = read_audio_socket(socket, mic, link, &stop_audio, || (mic.on_audio)(AudioStatus::Live));
-            if let Err(e) = result
-                && !stop_audio.load(Ordering::SeqCst)
-                && !shared.stop.load(Ordering::SeqCst)
-            {
-                let _ = socket.shutdown(Shutdown::Both);
-                let message = format!("audio stream ended: {e}");
-                log::warn!("{message}");
-                mic.bus.mark_gap();
-                (mic.on_audio)(AudioStatus::Failed { message });
-            }
-        });
+        let reader = std::thread::Builder::new()
+            .name("audio-reader".into())
+            .spawn_scoped(scope, || {
+                let result = read_audio_socket(socket, mic, link, &stop_audio, || {
+                    (mic.on_audio)(AudioStatus::Live)
+                });
+                if let Err(e) = result
+                    && !stop_audio.load(Ordering::SeqCst)
+                    && !shared.stop.load(Ordering::SeqCst)
+                {
+                    let _ = socket.shutdown(Shutdown::Both);
+                    let message = format!("audio stream ended: {e}");
+                    log::warn!("{message}");
+                    mic.bus.mark_gap();
+                    (mic.on_audio)(AudioStatus::Failed { message });
+                }
+            });
         if let Err(e) = &reader {
             let _ = socket.shutdown(Shutdown::Both);
-            (mic.on_audio)(AudioStatus::Failed { message: format!("start audio reader: {e}") });
+            (mic.on_audio)(AudioStatus::Failed {
+                message: format!("start audio reader: {e}"),
+            });
         }
         let result = stream_video(video, session, link, config, shared, status, progress);
         stop_audio.store(true, Ordering::SeqCst);
@@ -757,13 +951,20 @@ fn read_audio_socket(
     stop: &AtomicBool,
     on_first_packet: impl FnOnce(),
 ) -> io::Result<()> {
-    let timeout = if link.wifi { STALL_TIMEOUT_WIFI } else { STALL_TIMEOUT };
+    let timeout = if link.wifi {
+        STALL_TIMEOUT_WIFI
+    } else {
+        STALL_TIMEOUT
+    };
     socket.set_read_timeout(Some(timeout))?;
     run_audio(socket, &mic.bus, stop, on_first_packet)?;
     if stop.load(Ordering::SeqCst) {
         Ok(())
     } else {
-        Err(io::Error::new(io::ErrorKind::UnexpectedEof, "phone closed the audio socket"))
+        Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "phone closed the audio socket",
+        ))
     }
 }
 
@@ -778,9 +979,14 @@ pub(crate) fn run_audio<R: Read>(
     let mut data = Vec::new();
     // EOF between packets is normal. Once a packet starts, read_packet_into reports a truncated one.
     while !stop.load(Ordering::SeqCst) && !reader.fill_buf()?.is_empty() {
-        if let PacketHead::Frame { pts_us, .. } = protocol::read_packet_into(&mut reader, &mut data)? {
+        if let PacketHead::Frame { pts_us, .. } =
+            protocol::read_packet_into(&mut reader, &mut data)?
+        {
             if !data.len().is_multiple_of(4) {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "unaligned stereo PCM packet"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unaligned stereo PCM packet",
+                ));
             }
             if !data.is_empty() {
                 bus.push_stereo_s16(&data, pts_us);
@@ -808,7 +1014,8 @@ fn deliver(
     mut send_frame: impl FnMut(&[u8]),
 ) -> Result<Instant, FrameError> {
     let slot = preview.slot.filter(|slot| slot.is_enabled());
-    let separate_preview = slot.is_some() && uncropped && converter.has_crop() && !picture.prescaled;
+    let separate_preview =
+        slot.is_some() && uncropped && converter.has_crop() && !picture.prescaled;
     if !separate_preview {
         preview.preview_conv = None;
     }
@@ -819,7 +1026,9 @@ fn deliver(
         let (vw, vh) = preview.output_size;
         if separate_preview {
             let (pw, ph) = preview_size(vw, vh);
-            let preview_conv = preview.preview_conv.get_or_insert_with(|| FrameConverter::new(pw, ph));
+            let preview_conv = preview
+                .preview_conv
+                .get_or_insert_with(|| FrameConverter::new(pw, ph));
             converter.copy_adjustments_to(preview_conv);
             match preview_conv.convert(picture) {
                 Ok(pbgr) => slot.offer(pbgr, pw, ph),
@@ -844,7 +1053,10 @@ struct VcamGate {
 impl VcamGate {
     /// `watched` is true when a consumer or the preview needs every decoded picture.
     fn admit(&mut self, watched: bool, now: Instant) -> bool {
-        let admitted = watched || self.last_sent.is_none_or(|last| now.duration_since(last) >= IDLE_VCAM_INTERVAL);
+        let admitted = watched
+            || self
+                .last_sent
+                .is_none_or(|last| now.duration_since(last) >= IDLE_VCAM_INTERVAL);
         if admitted {
             self.last_sent = Some(now);
         }
@@ -863,7 +1075,11 @@ fn on_picture(
 ) -> Result<(), FrameError> {
     progress.delivered = true;
     *period_frames += 1;
-    let sent = if progress.vcam_gate.admit(watched, now) { deliver() } else { Ok(now) };
+    let sent = if progress.vcam_gate.admit(watched, now) {
+        deliver()
+    } else {
+        Ok(now)
+    };
     if let Some((lag, set_latency)) = audio_sync {
         let video_at = *sent.as_ref().unwrap_or(&now);
         let latency = lag.lag(pts_us, started) + video_at.duration_since(started);
@@ -901,15 +1117,29 @@ fn stream_video(
     status: &mut impl FnMut(Status),
     progress: &mut SessionProgress<'_>,
 ) -> Result<(), StreamEnd> {
-    let (first_timeout, stall_timeout) =
-        if link.wifi { (FIRST_FRAME_TIMEOUT_WIFI, STALL_TIMEOUT_WIFI) } else { (FIRST_FRAME_TIMEOUT, STALL_TIMEOUT) };
-    let socket = session.video.as_ref().expect("camera session has a video socket");
-    socket.set_read_timeout(Some(first_timeout)).map_err(|e| e.to_string())?;
+    let (first_timeout, stall_timeout) = if link.wifi {
+        (FIRST_FRAME_TIMEOUT_WIFI, STALL_TIMEOUT_WIFI)
+    } else {
+        (FIRST_FRAME_TIMEOUT, STALL_TIMEOUT)
+    };
+    let socket = session
+        .video
+        .as_ref()
+        .expect("camera session has a video socket");
+    socket
+        .set_read_timeout(Some(first_timeout))
+        .map_err(|e| e.to_string())?;
     let dump = match &config.dump {
         Some(path) => Some(File::create(path).map_err(|e| format!("{}: {e}", path.display()))?),
         None => None,
     };
-    let mut reader = BufReader::with_capacity(1 << 20, Tee { inner: socket, copy: dump });
+    let mut reader = BufReader::with_capacity(
+        1 << 20,
+        Tee {
+            inner: socket,
+            copy: dump,
+        },
+    );
     let mut data = Vec::new();
 
     let mut decoder: Option<H264Decoder> = None;
@@ -919,7 +1149,11 @@ fn stream_video(
     let mut frame_error = None;
     let mut stall_timeout_set = false;
     let mut catch_up = link.wifi.then(CatchUp::default);
-    let mut audio_sync = config.mic.as_ref().filter(|_| session.audio.is_some()).map(|mic| (&mic.bus, LagMeter::default()));
+    let mut audio_sync = config
+        .mic
+        .as_ref()
+        .filter(|_| session.audio.is_some())
+        .map(|mic| (&mic.bus, LagMeter::default()));
     let VideoOutput { vcam, converter } = output;
     let mut preview = PreviewDelivery {
         slot: config.preview.as_deref(),
@@ -939,8 +1173,12 @@ fn stream_video(
             Err(_) if shared.stop.load(Ordering::SeqCst) => return Ok(()),
             // Over USB, no first frame means the lens gives no picture (some listed lenses
             // never do). Over Wi-Fi it may just be the network, unless the server says so.
-            Err(_) if !progress.delivered && (!link.wifi || session.log.camera_failed()) => return Err(StreamEnd::NoPicture),
-            Err(e) if !progress.delivered => return Err(format!("no video from the phone: {e}").into()),
+            Err(_) if !progress.delivered && (!link.wifi || session.log.camera_failed()) => {
+                return Err(StreamEnd::NoPicture);
+            }
+            Err(e) if !progress.delivered => {
+                return Err(format!("no video from the phone: {e}").into());
+            }
             Err(e) => return Err(format!("video stream ended: {e}").into()),
         };
 
@@ -957,7 +1195,12 @@ fn stream_video(
                 if let Some((_, lag)) = &mut audio_sync {
                     lag.reset();
                 }
-                status(Status::Streaming { serial: progress.serial.to_string(), device: session.device_name.clone(), width, height });
+                status(Status::Streaming {
+                    serial: progress.serial.to_string(),
+                    device: session.device_name.clone(),
+                    width,
+                    height,
+                });
             }
             PacketHead::Config => {
                 if let Some(d) = decoder.as_mut() {
@@ -970,7 +1213,9 @@ fn stream_video(
                     match c.check(pts_us, key_frame, started) {
                         Verdict::Show => {}
                         Verdict::Skip => continue,
-                        Verdict::Congested if link.can_slow_down => return Err(StreamEnd::Congested),
+                        Verdict::Congested if link.can_slow_down => {
+                            return Err(StreamEnd::Congested);
+                        }
                         Verdict::Congested => continue,
                     }
                 }
@@ -979,14 +1224,31 @@ fn stream_video(
                 converter.set_color(ColorAdjust::from_bits(shared.color.load(Ordering::Relaxed)));
                 converter.set_crop(Crop::from_bits(shared.crop.load(Ordering::Relaxed)));
                 let uncropped = preview.slot.is_some_and(PreviewSlot::wants_uncropped);
-                let prescale = if uncropped { None } else { d.picture_size().and_then(|(w, h)| converter.prescale(w, h)) };
+                let prescale = if uncropped {
+                    None
+                } else {
+                    d.picture_size().and_then(|(w, h)| converter.prescale(w, h))
+                };
                 d.set_prescale(prescale);
                 d.decode(&data, pts_us, &mut |picture| {
-                    let watched = vcam.is_connected() || preview.slot.is_some_and(PreviewSlot::is_enabled);
-                    let sync = audio_sync.as_mut().map(|(bus, lag)| (lag, |ms| bus.set_video_latency_ms(ms)));
-                    if let Err(e) = on_picture(progress, &mut period_frames, watched, Instant::now(), (pts_us, started), sync, || {
-                        deliver(picture, converter, &mut preview, uncropped, |bgr| vcam.send_frame(bgr))
-                    }) {
+                    let watched =
+                        vcam.is_connected() || preview.slot.is_some_and(PreviewSlot::is_enabled);
+                    let sync = audio_sync
+                        .as_mut()
+                        .map(|(bus, lag)| (lag, |ms| bus.set_video_latency_ms(ms)));
+                    if let Err(e) = on_picture(
+                        progress,
+                        &mut period_frames,
+                        watched,
+                        Instant::now(),
+                        (pts_us, started),
+                        sync,
+                        || {
+                            deliver(picture, converter, &mut preview, uncropped, |bgr| {
+                                vcam.send_frame(bgr)
+                            })
+                        },
+                    ) {
                         frame_error = Some(e.to_string());
                     }
                 })
@@ -995,7 +1257,9 @@ fn stream_video(
                     return Err(e.into());
                 }
                 if progress.delivered && !stall_timeout_set {
-                    socket.set_read_timeout(Some(stall_timeout)).map_err(|e| e.to_string())?;
+                    socket
+                        .set_read_timeout(Some(stall_timeout))
+                        .map_err(|e| e.to_string())?;
                     stall_timeout_set = true;
                 }
             }
@@ -1031,7 +1295,9 @@ impl LagMeter {
         let offset = now.duration_since(t0).as_micros() as i64 - (pts_us as i64 - p0 as i64);
         // Let the minimum rise by 1 ms per second, so a slow drift between the two clocks
         // (a fraction of a second per hour) is never taken for lag.
-        let leak = self.last.map_or(0, |l| now.duration_since(l).as_micros() as i64 / 1000);
+        let leak = self
+            .last
+            .map_or(0, |l| now.duration_since(l).as_micros() as i64 / 1000);
         self.min_offset = (self.min_offset + leak).min(offset);
         self.last = Some(now);
         Duration::from_micros((offset - self.min_offset).max(0) as u64)
@@ -1068,10 +1334,14 @@ impl CatchUp {
             if behind <= MAX_LAG {
                 return Verdict::Show;
             }
-            log::info!("{} ms behind, skipping to the next key frame", behind.as_millis());
+            log::info!(
+                "{} ms behind, skipping to the next key frame",
+                behind.as_millis()
+            );
             self.skipping_since = Some(now);
             self.skipped = 1;
-            self.recent.retain(|t| now.duration_since(*t) < CONGESTION_WINDOW);
+            self.recent
+                .retain(|t| now.duration_since(*t) < CONGESTION_WINDOW);
             self.recent.push_back(now);
             if self.recent.len() >= CONGESTION_SKIPS {
                 self.recent.clear();
@@ -1081,7 +1351,11 @@ impl CatchUp {
         };
         let caught_up = behind <= MAX_LAG / 2;
         if key_frame && (caught_up || now.duration_since(since) > MAX_SKIP) {
-            log::info!("skipped {} frames, {} ms behind now", self.skipped, behind.as_millis());
+            log::info!(
+                "skipped {} frames, {} ms behind now",
+                self.skipped,
+                behind.as_millis()
+            );
             if !caught_up {
                 // The PC cannot keep up; measure from here instead of skipping forever.
                 self.reset();
@@ -1153,7 +1427,8 @@ mod tests {
         run_audio(Cursor::new(input), &bus, &AtomicBool::new(false), || {
             assert_eq!(bus.stats().packets_received, 1);
             first_packets += 1;
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(first_packets, 1);
         assert_eq!(bus.stats().packets_received, 2);
         let mut pulled = Vec::new();
@@ -1162,8 +1437,14 @@ mod tests {
             bus.pull_mono_f32(&mut block, 0, 0.0);
             pulled.extend_from_slice(&block);
         }
-        assert!(pulled.iter().any(|&s| s > 0.25), "expected positive post-warmup PCM");
-        assert!(pulled.iter().any(|&s| s < -0.25), "expected negative post-warmup PCM");
+        assert!(
+            pulled.iter().any(|&s| s > 0.25),
+            "expected positive post-warmup PCM"
+        );
+        assert!(
+            pulled.iter().any(|&s| s < -0.25),
+            "expected negative post-warmup PCM"
+        );
     }
 
     #[test]
@@ -1176,9 +1457,17 @@ mod tests {
         let truncated = audio_packet(10_000, &[1, 2, 3, 4]);
         for (input, error) in [
             (unaligned.as_slice(), io::ErrorKind::InvalidData),
-            (&truncated[..truncated.len() - 1], io::ErrorKind::UnexpectedEof),
+            (
+                &truncated[..truncated.len() - 1],
+                io::ErrorKind::UnexpectedEof,
+            ),
         ] {
-            assert_eq!(run_audio(Cursor::new(input), &bus, &stop, no_audio).unwrap_err().kind(), error);
+            assert_eq!(
+                run_audio(Cursor::new(input), &bus, &stop, no_audio)
+                    .unwrap_err()
+                    .kind(),
+                error
+            );
         }
         assert_eq!(bus.stats().packets_received, 0);
     }
@@ -1202,7 +1491,10 @@ mod tests {
             let mut converter = FrameConverter::new(w, h);
             converter.set_mirror(true);
             converter.set_rotation(90);
-            converter.set_color(ColorAdjust { brightness: 20, ..ColorAdjust::default() });
+            converter.set_color(ColorAdjust {
+                brightness: 20,
+                ..ColorAdjust::default()
+            });
             converter
         };
         let (vw, vh) = (1280, 720);
@@ -1215,7 +1507,10 @@ mod tests {
         let expected_uncropped = uncropped_converter.convert(&picture).unwrap();
         let mut cropped_at_preview_size = setup(pw, ph);
         cropped_at_preview_size.set_crop(crop);
-        assert_ne!(expected_uncropped, cropped_at_preview_size.convert(&picture).unwrap());
+        assert_ne!(
+            expected_uncropped,
+            cropped_at_preview_size.convert(&picture).unwrap()
+        );
 
         for editing in [true, false] {
             let mut converter = setup(vw, vh);
@@ -1230,9 +1525,15 @@ mod tests {
                 error_logged: false,
             };
             let mut received = Vec::new();
-            deliver(&picture, &mut converter, &mut preview, slot.wants_uncropped(), |bgr| {
-                received.extend_from_slice(bgr);
-            })
+            deliver(
+                &picture,
+                &mut converter,
+                &mut preview,
+                slot.wants_uncropped(),
+                |bgr| {
+                    received.extend_from_slice(bgr);
+                },
+            )
             .unwrap();
             assert_eq!(received, expected_vcam);
             let mut preview_bytes = Vec::new();
@@ -1242,11 +1543,25 @@ mod tests {
                 assert_eq!(preview_bytes, expected_uncropped);
                 assert!(preview.preview_conv.is_some());
                 slot.set_uncropped(false);
-                deliver(&picture, &mut converter, &mut preview, slot.wants_uncropped(), |_| {}).unwrap();
+                deliver(
+                    &picture,
+                    &mut converter,
+                    &mut preview,
+                    slot.wants_uncropped(),
+                    |_| {},
+                )
+                .unwrap();
                 assert!(preview.preview_conv.is_none());
 
                 slot.set_uncropped(true);
-                deliver(&picture, &mut converter, &mut preview, slot.wants_uncropped(), |_| {}).unwrap();
+                deliver(
+                    &picture,
+                    &mut converter,
+                    &mut preview,
+                    slot.wants_uncropped(),
+                    |_| {},
+                )
+                .unwrap();
                 assert!(preview.preview_conv.is_some());
                 let uncropped = slot.wants_uncropped();
                 slot.release();
@@ -1290,7 +1605,10 @@ mod tests {
             .collect();
         assert!((4..=5).contains(&sent.len()));
         assert_eq!(sent[0], at(0));
-        assert!(sent.windows(2).all(|pair| pair[1] - pair[0] >= IDLE_VCAM_INTERVAL));
+        assert!(
+            sent.windows(2)
+                .all(|pair| pair[1] - pair[0] >= IDLE_VCAM_INTERVAL)
+        );
     }
 
     #[test]
@@ -1315,7 +1633,11 @@ mod tests {
     fn on_picture_keeps_bookkeeping_for_skipped_idle_pictures() {
         let at = clock();
         let mut gate = VcamGate::default();
-        let mut progress = SessionProgress { serial: "test", delivered: false, vcam_gate: &mut gate };
+        let mut progress = SessionProgress {
+            serial: "test",
+            delivered: false,
+            vcam_gate: &mut gate,
+        };
         let mut period_frames = 0;
         let mut lag = LagMeter::default();
         let mut latency_samples = Vec::new();
@@ -1404,7 +1726,15 @@ mod tests {
 
     #[test]
     fn round_lag_ms_uses_nearest_ten_and_saturates() {
-        for (input, expected) in [(0, 0), (4, 0), (5, 10), (14, 10), (15, 20), (124, 120), (126, 130)] {
+        for (input, expected) in [
+            (0, 0),
+            (4, 0),
+            (5, 10),
+            (14, 10),
+            (15, 20),
+            (124, 120),
+            (126, 130),
+        ] {
             assert_eq!(round_lag_ms(Duration::from_millis(input)), expected);
         }
         assert_eq!(round_lag_ms(Duration::from_millis(u64::MAX)), u32::MAX);
@@ -1418,10 +1748,22 @@ mod tests {
         assert!(matches!(c.check(33 * MS, false, at(33)), Verdict::Show));
         // Two seconds of frames arrive at once after a hiccup.
         assert!(matches!(c.check(66 * MS, false, at(2_000)), Verdict::Skip));
-        assert!(matches!(c.check(1_000 * MS, true, at(2_001)), Verdict::Skip)); // key frame, still late
-        assert!(matches!(c.check(1_500 * MS, false, at(2_002)), Verdict::Skip));
-        assert!(matches!(c.check(2_000 * MS, true, at(2_010)), Verdict::Show)); // caught up
-        assert!(matches!(c.check(2_033 * MS, false, at(2_043)), Verdict::Show));
+        assert!(matches!(
+            c.check(1_000 * MS, true, at(2_001)),
+            Verdict::Skip
+        )); // key frame, still late
+        assert!(matches!(
+            c.check(1_500 * MS, false, at(2_002)),
+            Verdict::Skip
+        ));
+        assert!(matches!(
+            c.check(2_000 * MS, true, at(2_010)),
+            Verdict::Show
+        )); // caught up
+        assert!(matches!(
+            c.check(2_033 * MS, false, at(2_043)),
+            Verdict::Show
+        ));
         assert!(c.take_peak() > MAX_LAG);
     }
 
@@ -1431,9 +1773,18 @@ mod tests {
         let mut c = CatchUp::default();
         c.check(0, true, at(0));
         assert!(matches!(c.check(33 * MS, false, at(1_000)), Verdict::Skip));
-        assert!(matches!(c.check(1_000 * MS, true, at(3_000)), Verdict::Skip));
-        assert!(matches!(c.check(2_000 * MS, true, at(4_100)), Verdict::Show)); // 3 s passed
-        assert!(matches!(c.check(2_033 * MS, false, at(4_133)), Verdict::Show));
+        assert!(matches!(
+            c.check(1_000 * MS, true, at(3_000)),
+            Verdict::Skip
+        ));
+        assert!(matches!(
+            c.check(2_000 * MS, true, at(4_100)),
+            Verdict::Show
+        )); // 3 s passed
+        assert!(matches!(
+            c.check(2_033 * MS, false, at(4_133)),
+            Verdict::Show
+        ));
         assert_eq!(c.take_peak(), Duration::ZERO);
     }
 
@@ -1500,7 +1851,10 @@ mod tests {
 
     #[test]
     fn only_the_preferred_phone_is_followed_to_a_new_serial() {
-        let mut t = (Some("adb-1._adb-tls-connect._tcp".to_string()), ExpectedHw::Any);
+        let mut t = (
+            Some("adb-1._adb-tls-connect._tcp".to_string()),
+            ExpectedHw::Any,
+        );
         follow_serial(&mut t, "adb-1._adb-tls-connect._tcp", "10.0.0.2:4000", None);
         assert_eq!(t.0.as_deref(), Some("10.0.0.2:4000"));
         let mut t = (Some("usb1".to_string()), ExpectedHw::Any);
@@ -1511,8 +1865,19 @@ mod tests {
         assert_eq!(t.0, None);
         // Plain-TCP verified reconnect restores the IP even if the controller temporarily targeted USB.
         let mut t = (Some("834ee2d7".to_string()), ExpectedHw::Any);
-        follow_serial(&mut t, "192.168.1.20:5555", "192.168.1.20:5555", Some("834ee2d7"));
-        assert_eq!(t, (Some("192.168.1.20:5555".to_string()), ExpectedHw::Exact("834ee2d7".to_string())));
+        follow_serial(
+            &mut t,
+            "192.168.1.20:5555",
+            "192.168.1.20:5555",
+            Some("834ee2d7"),
+        );
+        assert_eq!(
+            t,
+            (
+                Some("192.168.1.20:5555".to_string()),
+                ExpectedHw::Exact("834ee2d7".to_string())
+            )
+        );
     }
 
     #[test]
@@ -1528,38 +1893,166 @@ mod tests {
         let ip_no_tid = dev("192.168.1.20:5555", None);
         // Exact guard accepts A and rejects B or failed probes.
         let guard = ExpectedHw::Exact("834ee2d7".into());
-        assert_eq!(plain_start_allowed(&ip, &guard, || Some("834ee2d7".into())), (true, Some("834ee2d7".into())));
-        assert_eq!(plain_start_allowed(&ip, &guard, || Some("PIXEL8".into())), (false, None));
+        assert_eq!(
+            plain_start_allowed(&ip, &guard, || Some("834ee2d7".into())),
+            (true, Some("834ee2d7".into()))
+        );
+        assert_eq!(
+            plain_start_allowed(&ip, &guard, || Some("PIXEL8".into())),
+            (false, None)
+        );
         assert_eq!(plain_start_allowed(&ip, &guard, || None), (false, None));
-        assert_eq!(plain_start_allowed(&ip, &ExpectedHw::Unverified, || Some("834ee2d7".into())), (false, None));
+        assert_eq!(
+            plain_start_allowed(&ip, &ExpectedHw::Unverified, || Some("834ee2d7".into())),
+            (false, None)
+        );
         // Transport guard accepts ONLY the exact live ADB transport_id and invalidates once ended.
         let t_guard = ExpectedHw::Transport("7".into());
-        assert_eq!(plain_start_allowed(&ip, &t_guard, || panic!("should not probe")), (true, None));
-        assert_eq!(plain_start_allowed(&ip_replaced, &t_guard, || panic!("should not probe")), (false, None));
-        assert_eq!(plain_start_allowed(&ip_no_tid, &t_guard, || panic!("should not probe")), (false, None));
+        assert_eq!(
+            plain_start_allowed(&ip, &t_guard, || panic!("should not probe")),
+            (true, None)
+        );
+        assert_eq!(
+            plain_start_allowed(&ip_replaced, &t_guard, || panic!("should not probe")),
+            (false, None)
+        );
+        assert_eq!(
+            plain_start_allowed(&ip_no_tid, &t_guard, || panic!("should not probe")),
+            (false, None)
+        );
         let mut target = (Some("192.168.1.20:5555".into()), t_guard.clone());
         invalidate_transport_guard(&mut target, "192.168.1.20:5555", &t_guard);
         assert_eq!(target.1, ExpectedHw::Unverified);
         // Any (Automatic/CLI) captures the session hardware serial for subsequent reconnect checks.
-        assert_eq!(plain_start_allowed(&ip, &ExpectedHw::Any, || Some("834ee2d7".into())), (true, Some("834ee2d7".into())));
-        // Non-plain transports do not need a hardware-serial probe.
-        assert_eq!(plain_start_allowed(&dev("834ee2d7", Some("1")), &ExpectedHw::Unverified, || panic!("should not probe USB")), (true, None));
         assert_eq!(
-            plain_start_allowed(&dev("adb-834ee2d7-Xy._adb-tls-connect._tcp", Some("2")), &ExpectedHw::Unverified, || panic!("should not probe mDNS")),
+            plain_start_allowed(&ip, &ExpectedHw::Any, || Some("834ee2d7".into())),
+            (true, Some("834ee2d7".into()))
+        );
+        // Non-plain transports do not need a hardware-serial probe.
+        assert_eq!(
+            plain_start_allowed(
+                &dev("834ee2d7", Some("1")),
+                &ExpectedHw::Unverified,
+                || panic!("should not probe USB")
+            ),
+            (true, None)
+        );
+        assert_eq!(
+            plain_start_allowed(
+                &dev("adb-834ee2d7-Xy._adb-tls-connect._tcp", Some("2")),
+                &ExpectedHw::Unverified,
+                || panic!("should not probe mDNS")
+            ),
             (true, None)
         );
         // Reconnect requires a matching session hardware serial on plain TCP.
-        assert!(plain_reconnect_allowed("192.168.1.20:5555", Some("834ee2d7"), || Some("834ee2d7".into())));
-        assert!(!plain_reconnect_allowed("192.168.1.20:5555", Some("834ee2d7"), || Some("PIXEL8".into())));
-        assert!(!plain_reconnect_allowed("192.168.1.20:5555", Some("834ee2d7"), || None));
-        assert!(!plain_reconnect_allowed("192.168.1.20:5555", None, || Some("834ee2d7".into())));
-        assert!(plain_reconnect_allowed("adb-834ee2d7-Xy._adb-tls-connect._tcp", None, || panic!("should not probe mDNS")));
+        assert!(plain_reconnect_allowed(
+            "192.168.1.20:5555",
+            Some("834ee2d7"),
+            || Some("834ee2d7".into())
+        ));
+        assert!(!plain_reconnect_allowed(
+            "192.168.1.20:5555",
+            Some("834ee2d7"),
+            || Some("PIXEL8".into())
+        ));
+        assert!(!plain_reconnect_allowed(
+            "192.168.1.20:5555",
+            Some("834ee2d7"),
+            || None
+        ));
+        assert!(!plain_reconnect_allowed(
+            "192.168.1.20:5555",
+            None,
+            || Some("834ee2d7".into())
+        ));
+        assert!(plain_reconnect_allowed(
+            "adb-834ee2d7-Xy._adb-tls-connect._tcp",
+            None,
+            || panic!("should not probe mDNS")
+        ));
+    }
+
+    #[test]
+    fn data_saver_applies_only_on_tailscale_and_caps_the_session() {
+        use crate::settings::{DataSaver, OutputAspect};
+        let base = CameraParams {
+            size: Some((1920, 1080)),
+            fps: 30,
+            bit_rate: Some(12_000_000),
+            key_frame_interval: None,
+            ..CameraParams::default()
+        };
+        // Tailscale IP and MagicDNS name both engage the saver, mic included.
+        for serial in [
+            "100.64.5.123:5555",
+            "infinix-note-40.tail71029c.ts.net:5555",
+        ] {
+            let (camera, mic) = session_streams(
+                serial,
+                DataSaver::Balanced,
+                OutputAspect::Wide,
+                Some(base.clone()),
+                Some(MicSource::Auto),
+            );
+            let camera = camera.expect("camera kept");
+            assert_eq!(camera.size, Some((640, 360)), "{serial}");
+            assert_eq!(camera.fps, 15, "{serial}");
+            assert!(!camera.high_speed, "{serial}");
+            assert_eq!(camera.bit_rate, Some(500_000), "{serial}");
+            assert_eq!(camera.key_frame_interval, Some(2), "{serial}");
+            assert_eq!(
+                mic, None,
+                "{serial}: the phone microphone is not sent in data saver"
+            );
+        }
+        // USB and LAN Wi-Fi keep the user's full quality and microphone.
+        for serial in [
+            "834ee2d7",
+            "192.168.1.20:5555",
+            "adb-834ee2d7-nJE3Xk._adb-tls-connect._tcp",
+        ] {
+            let (camera, mic) = session_streams(
+                serial,
+                DataSaver::Balanced,
+                OutputAspect::Wide,
+                Some(base.clone()),
+                Some(MicSource::Auto),
+            );
+            assert_eq!(camera, Some(base.clone()), "{serial}");
+            assert_eq!(mic, Some(MicSource::Auto), "{serial}");
+        }
+        // Off means off even over Tailscale; mic-only sessions are untouched.
+        let (camera, mic) = session_streams(
+            "100.64.5.123:5555",
+            DataSaver::Off,
+            OutputAspect::Wide,
+            Some(base.clone()),
+            Some(MicSource::Auto),
+        );
+        assert_eq!(camera, Some(base.clone()));
+        assert_eq!(mic, Some(MicSource::Auto));
+        let (camera, mic) = session_streams(
+            "100.64.5.123:5555",
+            DataSaver::Balanced,
+            OutputAspect::Wide,
+            None,
+            Some(MicSource::Auto),
+        );
+        assert_eq!(camera, None);
+        // The saver passes through on Tailscale too: data saver must not invent a camera.
+        assert_eq!(mic, Some(MicSource::Auto));
     }
 
     #[test]
     fn failed_sessions_back_off() {
         let delays: Vec<u64> = (0..9).map(|n| retry_delay(n).as_millis() as u64).collect();
-        assert_eq!(delays, [500, 500, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000, 15_000]);
+        assert_eq!(
+            delays,
+            [
+                500, 500, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000, 15_000
+            ]
+        );
         assert_eq!(retry_delay(u32::MAX), NO_PICTURE_RETRY_DELAY);
     }
 }

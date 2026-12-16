@@ -94,8 +94,13 @@ fn parse_args() -> Result<Args, String> {
 }
 
 fn parse_size(s: &str) -> Result<(u32, u32), String> {
-    let (w, h) = s.split_once('x').ok_or_else(|| format!("size must look like 1920x1080, got {s}"))?;
-    Ok((w.parse().map_err(|_| format!("bad width in {s}"))?, h.parse().map_err(|_| format!("bad height in {s}"))?))
+    let (w, h) = s
+        .split_once('x')
+        .ok_or_else(|| format!("size must look like 1920x1080, got {s}"))?;
+    Ok((
+        w.parse().map_err(|_| format!("bad width in {s}"))?,
+        h.parse().map_err(|_| format!("bad height in {s}"))?,
+    ))
 }
 
 fn main() -> ExitCode {
@@ -107,7 +112,11 @@ fn main() -> ExitCode {
         }
     };
     env_logger::Builder::new()
-        .filter_level(if args.verbose { log::LevelFilter::Debug } else { log::LevelFilter::Info })
+        .filter_level(if args.verbose {
+            log::LevelFilter::Debug
+        } else {
+            log::LevelFilter::Info
+        })
         .format_timestamp_millis()
         .init();
 
@@ -123,7 +132,11 @@ fn main() -> ExitCode {
 fn run(args: Args) -> Result<(), String> {
     let adb = Adb::locate().map_err(|e| e.to_string())?;
     let server_file = server::server_file().map_err(|e| e.to_string())?;
-    log::info!("adb: {}, server: {}", adb.exe().display(), server_file.display());
+    log::info!(
+        "adb: {}, server: {}",
+        adb.exe().display(),
+        server_file.display()
+    );
 
     if args.list {
         let devices = adb.devices().map_err(|e| e.to_string())?;
@@ -131,12 +144,16 @@ fn run(args: Args) -> Result<(), String> {
             .iter()
             .find(|d| d.is_ready() && args.serial.as_ref().is_none_or(|s| s == &d.serial))
             .ok_or("no phone connected")?;
-        print!("{}", server::list_cameras(&adb, &device.serial, &server_file).map_err(|e| e.to_string())?);
+        print!(
+            "{}",
+            server::list_cameras(&adb, &device.serial, &server_file).map_err(|e| e.to_string())?
+        );
         return Ok(());
     }
 
     let target = plugcam::vcam::locate().map_err(|e| e.to_string())?;
-    let vcam = VirtualCamera::create(&target, args.vcam_size.0, args.vcam_size.1).map_err(|e| e.to_string())?;
+    let vcam = VirtualCamera::create(&target, args.vcam_size.0, args.vcam_size.1)
+        .map_err(|e| e.to_string())?;
     log::info!("Plugcam Camera is up at {}x{}", vcam.width(), vcam.height());
 
     let mut mirror = args.mirror;
@@ -148,16 +165,24 @@ fn run(args: Args) -> Result<(), String> {
             serial: args.serial,
             expected_hw: Default::default(),
             params: Some(args.camera.clone()),
+            data_saver: Default::default(),
+            output_aspect: plugcam::settings::OutputAspect::Wide,
             mic: None,
             keep_last_frame: false,
             mirror,
             rotation: 0,
             color: Default::default(),
             // PLUGCAM_CROP=left,right,top,bottom (percent), for measuring the crop.
-            crop: std::env::var("PLUGCAM_CROP").ok().map_or_else(Default::default, |v| {
-                let p: Vec<f64> = v.split(',').map(|n| n.trim().parse().unwrap_or(0.0)).chain([0.0; 4]).collect();
-                plugcam::frame::Crop::percent(p[0], p[1], p[2], p[3])
-            }),
+            crop: std::env::var("PLUGCAM_CROP")
+                .ok()
+                .map_or_else(Default::default, |v| {
+                    let p: Vec<f64> = v
+                        .split(',')
+                        .map(|n| n.trim().parse().unwrap_or(0.0))
+                        .chain([0.0; 4])
+                        .collect();
+                    plugcam::frame::Crop::percent(p[0], p[1], p[2], p[3])
+                }),
             dump: args.dump,
             preview: None,
             on_zoom: None,

@@ -44,7 +44,7 @@ export const SCREENS = [
 ];
 
 /** @satisfies {import("../app/src/lib/api.ts").DeviceView} */
-const device = { serial: "usb-pixel", model: "Pixel 8 Pro", name: "Pixel 8 Pro", wifi: false, state: "device", oldAndroid: null };
+const device = { serial: "usb-pixel", model: "Pixel 8 Pro", name: "Pixel 8 Pro", wifi: false, tailscale: false, state: "device", oldAndroid: null };
 
 /**
  * @param {string} language
@@ -57,7 +57,7 @@ export function createSnapshot(language, version) {
       onboardingDone: true, facing: "back", cameraId: null, fps: 30, allowHighSpeed: false,
       mirror: false, rotation: 0, color: { brightness: 12, contrast: 4, saturation: -6, warmth: 0 },
       crop: { left: 13, right: 12, top: 10, bottom: 23 }, cropAspect: "free",
-      bitrateMbps: 12, vcamWidth: 1920, vcamHeight: 1080, launchAtLogin: false, closeToTray: true,
+      bitrateMbps: 12, dataSaver: "balanced", vcamWidth: 1920, vcamHeight: 1080, launchAtLogin: false, closeToTray: true,
       autoStartCamera: false, micEnabled: false, micDevice: null, micGain: 100, micSource: "auto",
       language: null, checkUpdates: true, lastSeenVersion: version,
       phone: null, phoneName: null, detailedLog: false,
@@ -81,7 +81,7 @@ export function createSnapshot(language, version) {
     ],
     upscaled: false, fpsOptions: [{ value: 30, fps: 30, highSpeed: false }],
     capture: { size: [1920, 1080], fps: 30, highSpeed: false }, highSpeedOffered: true,
-    torch: false, fps: 30, bitrate: 12_000_000, pickedWifi: false, zoom: 1, zoomRange: [0.5, 5],
+    torch: false, fps: 30, bitrate: 12_000_000, dataSaverActive: false, dataSaverMbPerMin: 0, pickedWifi: false, zoom: 1, zoomRange: [0.5, 5],
     lagMs: null,
     problem: null, notice: null, portable: true, cameraMissing: false, mica: false,
     os: "windows", language, systemLanguage: language,
@@ -116,7 +116,7 @@ export const FIXTURES = {
    * @returns {import("../app/src/lib/api.ts").Snapshot}
    */
   wifiLag(base) {
-    const wifi = { ...device, serial: "192.168.1.2:5555", wifi: true };
+    const wifi = { ...device, serial: "192.168.1.2:5555", wifi: true, tailscale: false };
     return {
       ...FIXTURES.settingsMic(base),
       device: wifi,

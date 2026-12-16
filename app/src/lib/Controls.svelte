@@ -171,7 +171,7 @@
           {#if snap.device}
             {#if snap.device.wifi}<Wifi size={14} />{:else}<Usb size={14} />{/if}
             {t(snap.device.wifi ? "conn.wifi" : "conn.usb")}
-            {#if snap.device.wifi && streaming && snap.bitrate > 0}· {t("set.mbps", { v: Math.round(snap.bitrate / 1e5) / 10 })}{/if}
+            {#if snap.device.tailscale && snap.dataSaverActive && streaming}· {t("live.dataSaver", { mb: snap.dataSaverMbPerMin })}{:else if snap.device.wifi && streaming && snap.bitrate > 0}· {t("set.mbps", { v: Math.round(snap.bitrate / 1e5) / 10 })}{/if}
           {:else}
             {t("phones.title")}
           {/if}

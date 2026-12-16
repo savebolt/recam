@@ -19,6 +19,8 @@ export interface Settings {
   /** What the crop frame keeps: the camera frame's shape, or any shape. */
   cropAspect: CropAspect;
   bitrateMbps: number | null;
+  /** Phone encoder profile used while the phone is reached over Tailscale. */
+  dataSaver: DataSaver;
   /** The chosen resolution: the virtual camera's size, and the capture size when the lens has it. */
   vcamWidth: number;
   vcamHeight: number;
@@ -89,6 +91,8 @@ export type Status =
   | { kind: "error"; message: string }
   | { kind: "stopped" };
 
+export type DataSaver = "off" | "maximum" | "balanced" | "smoother";
+
 export type MicSource = "auto" | "mic" | "voice-recognition" | "unprocessed";
 export type CableKind = "vbCable" | "voicemeeter" | "steamStreaming" | "other" | "plugcam";
 export type Backend = "wasapi" | "pipeWire" | "pulseModule";
@@ -138,6 +142,8 @@ export interface DeviceView {
   model: string;
   name: string | null;
   wifi: boolean;
+  /** Reached over Tailscale (its 100.64.0.0/10 IP or a `*.ts.net` name). */
+  tailscale: boolean;
   /** adb's own word: `device` when ready; also `unauthorized`, `offline`, `no permissions` (Linux, missing udev rules). */
   state: string;
   /** The phone's Android version when it is too old for camera capture (before 12). */
@@ -215,6 +221,10 @@ export interface Snapshot {
   fps: number;
   /** Bits per second the phone streams at; 0 when not streaming. */
   bitrate: number;
+  /** The active phone is reached over Tailscale and a data saver profile caps the stream. */
+  dataSaverActive: boolean;
+  /** Estimated megabytes per minute at the active data saver profile; 0 when off. */
+  dataSaverMbPerMin: number;
   /** Peak relative Wi-Fi frame delay over 5 s, rounded to 10 ms. The best-frame baseline allows
    * 1 ms/s of clock drift, so this is not absolute glass-to-glass latency. Null over USB or
    * before the first period completes. */

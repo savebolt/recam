@@ -29,6 +29,67 @@ pub const OUTPUT_ASPECTS: [OutputAspect; 4] = [
 ];
 pub const TIERS: [u32; 4] = [720, 1080, 1440, 2160];
 
+/// Encoder profile for a phone reached over Tailscale, where every megabyte may cost
+/// mobile data. Applied by the pipeline to the live session only; USB and LAN Wi-Fi
+/// are never touched. `Off` keeps the user's full quality everywhere.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DataSaver {
+    Off,
+    Maximum,
+    #[default]
+    Balanced,
+    Smoother,
+}
+
+impl DataSaver {
+    /// Capture height cap at the output aspect; the width follows the shape.
+    pub fn capture_size(self, aspect: OutputAspect) -> (u32, u32) {
+        match (self, aspect) {
+            (Self::Off, _) => (0, 0),
+            (Self::Maximum, OutputAspect::Wide | OutputAspect::Portrait) => (480, 270),
+            (Self::Maximum, OutputAspect::Standard) => (360, 270),
+            (Self::Maximum, OutputAspect::Square) => (270, 270),
+            (Self::Balanced | Self::Smoother, OutputAspect::Wide | OutputAspect::Portrait) => {
+                (640, 360)
+            }
+            (Self::Balanced | Self::Smoother, OutputAspect::Standard) => (480, 360),
+            (Self::Balanced | Self::Smoother, OutputAspect::Square) => (360, 360),
+        }
+    }
+
+    pub fn capture_fps(self) -> u32 {
+        match self {
+            Self::Off | Self::Smoother => 30,
+            Self::Maximum => 12,
+            Self::Balanced => 15,
+        }
+    }
+
+    /// Hard ceiling in bits per second; the encoder is asked for no more than this.
+    pub fn bit_rate(self) -> u32 {
+        match self {
+            Self::Off => 0,
+            Self::Maximum => 250_000,
+            Self::Balanced => 500_000,
+            Self::Smoother => 1_000_000,
+        }
+    }
+
+    pub fn key_frame_interval(self) -> u32 {
+        match self {
+            Self::Off | Self::Smoother => 1,
+            Self::Maximum | Self::Balanced => 2,
+        }
+    }
+
+    /// Rough megabytes per minute at the capped bit rate, for the UI chip.
+    pub fn mb_per_min(self) -> u32 {
+        // Rounded to the nearest megabyte so the chip shows 2, 4 or 8, not a truncated 1, 3 or 7.
+        ((self.bit_rate() as u64 * 60 / 8 + 500_000) / 1_000_000) as u32
+    }
+}
+
 impl OutputAspect {
     pub fn vcam_size(self, tier: u32) -> (u32, u32) {
         match self {
@@ -88,6 +149,9 @@ pub struct Settings {
     pub crop_aspect: Option<CropAspect>,
     /// `None` = automatic, by resolution and fps.
     pub bitrate_mbps: Option<u32>,
+    /// Encoder profile for phones reached over Tailscale (see `DataSaver`).
+    #[serde(default, deserialize_with = "lenient_data_saver")]
+    pub data_saver: DataSaver,
     /// The virtual camera's size, which also determines the capture target.
     pub vcam_width: u32,
     pub vcam_height: u32,
@@ -136,9 +200,19 @@ fn default_mic_gain() -> u16 {
     100
 }
 
-fn lenient_crop_aspect<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<CropAspect>, D::Error> {
+fn lenient_crop_aspect<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<CropAspect>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
+}
+
+fn lenient_data_saver<'de, D>(deserializer: D) -> Result<DataSaver, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 /// A list where entries that do not parse are dropped, rather than the whole settings file.
@@ -152,7 +226,10 @@ where
         serde_json::Value::Array(items) => items,
         _ => Vec::new(),
     };
-    Ok(items.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+    Ok(items
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect())
 }
 
 /// A phone remembered for Wi-Fi.
@@ -185,6 +262,7 @@ impl Default for Settings {
             crop: Crop::default(),
             crop_aspect: Some(CropAspect::Frame),
             bitrate_mbps: None,
+            data_saver: DataSaver::default(),
             vcam_width: 1920,
             vcam_height: 1080,
             launch_at_login: false,
@@ -227,7 +305,10 @@ impl Settings {
         }
         // Write then rename, so a crash never leaves half a file.
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).expect("settings serialize"))?;
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec_pretty(self).expect("settings serialize"),
+        )?;
         std::fs::rename(tmp, path)
     }
 
@@ -240,7 +321,9 @@ impl Settings {
         match self.quality.take().as_deref() {
             Some("smooth") => self.fps = 60,
             // Saver captured 720p; the camera size stays if it was changed from the default.
-            Some("economy") if (self.vcam_width, self.vcam_height) == (d.vcam_width, d.vcam_height) => {
+            Some("economy")
+                if (self.vcam_width, self.vcam_height) == (d.vcam_width, d.vcam_height) =>
+            {
                 (self.vcam_width, self.vcam_height) = (1280, 720)
             }
             _ => {}
@@ -259,9 +342,17 @@ impl Settings {
         self.color = self.color.clamped();
         self.crop = self.crop.clamped();
         if self.crop_aspect.is_none() {
-            self.crop_aspect = Some(if self.crop.is_none() { CropAspect::Frame } else { CropAspect::Free });
+            self.crop_aspect = Some(if self.crop.is_none() {
+                CropAspect::Frame
+            } else {
+                CropAspect::Free
+            });
         }
-        if self.language.as_deref().is_some_and(|l| !crate::app::i18n::SUPPORTED_LANGUAGES.contains(&l)) {
+        if self
+            .language
+            .as_deref()
+            .is_some_and(|l| !crate::app::i18n::SUPPORTED_LANGUAGES.contains(&l))
+        {
             self.language = None;
         }
         if self.phone.as_deref().is_some_and(str::is_empty) {
@@ -270,16 +361,22 @@ impl Settings {
         if self.phone.is_none() {
             self.phone_name = None;
             self.phone_hw = None;
-        } else if self.phone.as_deref().is_some_and(|p| !crate::wifi::is_plain(p)) {
+        } else if self
+            .phone
+            .as_deref()
+            .is_some_and(|p| !crate::wifi::is_plain(p))
+        {
             self.phone_hw = None;
         }
         if self.phone_hw.as_deref().is_some_and(str::is_empty) {
             self.phone_hw = None;
         }
         let mut seen = std::collections::HashSet::new();
-        self.wifi_phones.retain(|p| !p.id.is_empty() && seen.insert(p.id.clone()));
+        self.wifi_phones
+            .retain(|p| !p.id.is_empty() && seen.insert(p.id.clone()));
         let mut seen = std::collections::HashSet::new();
-        self.forgotten_wifi.retain(|id| !id.is_empty() && seen.insert(id.clone()));
+        self.forgotten_wifi
+            .retain(|id| !id.is_empty() && seen.insert(id.clone()));
         self
     }
 
@@ -292,14 +389,23 @@ impl Settings {
     }
 
     /// Adds a Wi-Fi phone, or refreshes its name / USB serial if known.
-    pub fn remember_wifi_phone(&mut self, id: &str, name: Option<String>, usb_serial: Option<String>) {
+    pub fn remember_wifi_phone(
+        &mut self,
+        id: &str,
+        name: Option<String>,
+        usb_serial: Option<String>,
+    ) {
         self.forgotten_wifi.retain(|i| i != id);
         match self.wifi_phones.iter_mut().find(|p| p.id == id) {
             Some(p) => {
                 p.name = name.or(p.name.take());
                 p.usb_serial = usb_serial.or(p.usb_serial.take());
             }
-            None => self.wifi_phones.push(WifiPhone { id: id.to_string(), name, usb_serial }),
+            None => self.wifi_phones.push(WifiPhone {
+                id: id.to_string(),
+                name,
+                usb_serial,
+            }),
         }
     }
 
@@ -308,7 +414,8 @@ impl Settings {
     }
 
     pub fn output_aspect(&self) -> OutputAspect {
-        output_of((self.vcam_width, self.vcam_height)).map_or(OutputAspect::Wide, |(_, aspect)| aspect)
+        output_of((self.vcam_width, self.vcam_height))
+            .map_or(OutputAspect::Wide, |(_, aspect)| aspect)
     }
 
     pub fn capture_target(&self) -> (u32, u32) {
@@ -334,11 +441,21 @@ impl Settings {
         self.bitrate_mbps.unwrap_or_else(auto) * 1_000_000
     }
 
+    /// Whether the data saver caps a session on `serial`: the profile is on and the phone
+    /// is reached over Tailscale. USB and LAN Wi-Fi never match.
+    pub fn data_saver_active(&self, serial: &str) -> bool {
+        self.data_saver != DataSaver::Off && crate::wifi::is_tailscale_serial(serial)
+    }
+
     /// Server parameters without the capture mode (size, fps), which depends on the camera.
     pub fn camera_params(&self) -> CameraParams {
         CameraParams {
             camera_id: self.camera_id.clone(),
-            facing: Some(if self.facing == "front" { Facing::Front } else { Facing::Back }),
+            facing: Some(if self.facing == "front" {
+                Facing::Front
+            } else {
+                Facing::Back
+            }),
             size: None,
             fps: 30,
             high_speed: false,
@@ -351,7 +468,9 @@ impl Settings {
     }
 
     pub fn is_broken(&self, model: &str, camera_id: &str) -> bool {
-        self.broken_cameras.get(model).is_some_and(|ids| ids.iter().any(|i| i == camera_id))
+        self.broken_cameras
+            .get(model)
+            .is_some_and(|ids| ids.iter().any(|i| i == camera_id))
     }
 
     pub fn mark_broken(&mut self, model: &str, camera_id: &str) {
@@ -374,14 +493,21 @@ pub fn follow_crop(old: &Settings, new: &mut Settings, explicit_crop: bool, pict
     }
     let rotated = old.rotation != new.rotation;
     if (rotated || old.mirror != new.mirror) && !old.crop.is_none() {
-        new.crop = Crop::from_source(old.crop.in_source(old.rotation, old.mirror), new.rotation, new.mirror);
+        new.crop = Crop::from_source(
+            old.crop.in_source(old.rotation, old.mirror),
+            new.rotation,
+            new.mirror,
+        );
     }
     let quarter_turn = rotated && !(old.rotation + new.rotation).is_multiple_of(180);
     if new.crop_aspect() == CropAspect::Frame
         && !new.crop.is_none()
         && (old.output_aspect() != new.output_aspect() || quarter_turn)
     {
-        new.crop = new.crop.fit_to_aspect(shown_picture(picture, new.rotation), (new.vcam_width, new.vcam_height));
+        new.crop = new.crop.fit_to_aspect(
+            shown_picture(picture, new.rotation),
+            (new.vcam_width, new.vcam_height),
+        );
     }
 }
 
@@ -390,20 +516,31 @@ pub fn follow_crop(old: &Settings, new: &mut Settings, explicit_crop: bool, pict
 pub fn default_path() -> PathBuf {
     #[cfg(windows)]
     {
-        let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        let base = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
         base.join("Plugcam").join("settings.json")
     }
     #[cfg(not(windows))]
-    linux_path(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME"))
+    linux_path(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    )
 }
 
 /// A relative `XDG_CONFIG_HOME` is ignored, as the spec says.
 #[cfg(not(windows))]
-fn linux_path(config_home: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> PathBuf {
+fn linux_path(
+    config_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> PathBuf {
     let base = config_home
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| home.filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".config")))
+        .or_else(|| {
+            home.filter(|h| !h.is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        })
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("plugcam").join("settings.json")
 }
@@ -414,7 +551,9 @@ mod tests {
 
     #[test]
     fn legacy_settings_default_to_the_mic_off_with_unity_gain() {
-        let settings = serde_json::from_str::<Settings>(r#"{"fps":60,"facing":"front"}"#).unwrap().sanitized();
+        let settings = serde_json::from_str::<Settings>(r#"{"fps":60,"facing":"front"}"#)
+            .unwrap()
+            .sanitized();
         assert_eq!(settings.fps, 60);
         assert_eq!(settings.facing, "front");
         assert!(!settings.mic_enabled);
@@ -425,12 +564,30 @@ mod tests {
 
     #[test]
     fn microphone_settings_clamp_gain_and_round_trip_sources() {
-        let settings = serde_json::from_str::<Settings>(r#"{"micGain":500}"#).unwrap().sanitized();
+        let settings = serde_json::from_str::<Settings>(r#"{"micGain":500}"#)
+            .unwrap()
+            .sanitized();
         assert_eq!(settings.mic_gain, 200);
-        for mic_source in [MicSource::Auto, MicSource::Mic, MicSource::VoiceRecognition, MicSource::Unprocessed] {
-            let settings = Settings { mic_enabled: true, mic_device: Some("cable".into()), mic_gain: 135, mic_source, ..Settings::default() };
+        for mic_source in [
+            MicSource::Auto,
+            MicSource::Mic,
+            MicSource::VoiceRecognition,
+            MicSource::Unprocessed,
+        ] {
+            let settings = Settings {
+                mic_enabled: true,
+                mic_device: Some("cable".into()),
+                mic_gain: 135,
+                mic_source,
+                ..Settings::default()
+            };
             let bytes = serde_json::to_vec(&settings).unwrap();
-            assert_eq!(serde_json::from_slice::<Settings>(&bytes).unwrap().sanitized(), settings);
+            assert_eq!(
+                serde_json::from_slice::<Settings>(&bytes)
+                    .unwrap()
+                    .sanitized(),
+                settings
+            );
         }
     }
 
@@ -446,7 +603,12 @@ mod tests {
             for (aspect, size) in OUTPUT_ASPECTS.into_iter().zip(row) {
                 assert_eq!(aspect.vcam_size(tier), size);
                 assert_eq!(output_of(size), Some((tier, aspect)));
-                let settings = Settings { vcam_width: size.0, vcam_height: size.1, ..Settings::default() }.sanitized();
+                let settings = Settings {
+                    vcam_width: size.0,
+                    vcam_height: size.1,
+                    ..Settings::default()
+                }
+                .sanitized();
                 assert_eq!((settings.tier(), settings.output_aspect()), (tier, aspect));
                 let target = match aspect {
                     OutputAspect::Wide | OutputAspect::Portrait => row[0],
@@ -457,7 +619,12 @@ mod tests {
         }
         for size in [1000, 1920] {
             assert_eq!(output_of((size, size)), None);
-            let settings = Settings { vcam_width: size, vcam_height: size, ..Settings::default() }.sanitized();
+            let settings = Settings {
+                vcam_width: size,
+                vcam_height: size,
+                ..Settings::default()
+            }
+            .sanitized();
             assert_eq!((settings.vcam_width, settings.vcam_height), (1920, 1080));
         }
     }
@@ -467,11 +634,26 @@ mod tests {
     fn linux_settings_follow_xdg_config_home() {
         use std::ffi::OsString;
         let os = |s: &str| Some(OsString::from(s));
-        assert_eq!(linux_path(os("/cfg"), os("/home/ann")), PathBuf::from("/cfg/plugcam/settings.json"));
-        assert_eq!(linux_path(None, os("/home/ann")), PathBuf::from("/home/ann/.config/plugcam/settings.json"));
-        assert_eq!(linux_path(os(""), os("/home/ann")), PathBuf::from("/home/ann/.config/plugcam/settings.json"));
-        assert_eq!(linux_path(os("cfg"), os("/home/ann")), PathBuf::from("/home/ann/.config/plugcam/settings.json"));
-        assert_eq!(linux_path(None, None), PathBuf::from("./plugcam/settings.json"));
+        assert_eq!(
+            linux_path(os("/cfg"), os("/home/ann")),
+            PathBuf::from("/cfg/plugcam/settings.json")
+        );
+        assert_eq!(
+            linux_path(None, os("/home/ann")),
+            PathBuf::from("/home/ann/.config/plugcam/settings.json")
+        );
+        assert_eq!(
+            linux_path(os(""), os("/home/ann")),
+            PathBuf::from("/home/ann/.config/plugcam/settings.json")
+        );
+        assert_eq!(
+            linux_path(os("cfg"), os("/home/ann")),
+            PathBuf::from("/home/ann/.config/plugcam/settings.json")
+        );
+        assert_eq!(
+            linux_path(None, None),
+            PathBuf::from("./plugcam/settings.json")
+        );
     }
 
     #[test]
@@ -489,14 +671,19 @@ mod tests {
         };
         s.mark_broken("PHK110", "4");
         s.save(&path).unwrap();
-        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["cropAspect"], "frame");
         assert_eq!(Settings::load(&path), s);
         assert!(Settings::load(&path).is_broken("PHK110", "4"));
         assert!(s.clear_broken("PHK110") && !s.is_broken("PHK110", "4"));
         assert!(!s.clear_broken("PHK110"));
 
-        std::fs::write(&path, r#"{"mirror": true, "rotation": 45, "vcamWidth": 1000, "futureField": 1}"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"mirror": true, "rotation": 45, "vcamWidth": 1000, "futureField": 1}"#,
+        )
+        .unwrap();
         let s = Settings::load(&path);
         assert!(s.mirror);
         assert_eq!(s.rotation, 0);
@@ -505,23 +692,66 @@ mod tests {
 
         // Crop comes back clamped: opposite sides keep a tenth of the picture.
         std::fs::write(&path, r#"{"crop": {"left": 70, "right": 50, "top": 3}}"#).unwrap();
-        assert_eq!(Settings::load(&path).crop, crate::frame::Crop::percent(70.0, 20.0, 3.0, 0.0));
+        assert_eq!(
+            Settings::load(&path).crop,
+            crate::frame::Crop::percent(70.0, 20.0, 3.0, 0.0)
+        );
 
         for (json, aspect, crop, mirror) in [
-            (r#"{"crop":{"left":10}}"#, CropAspect::Free, Crop::percent(10.0, 0.0, 0.0, 0.0), false),
+            (
+                r#"{"crop":{"left":10}}"#,
+                CropAspect::Free,
+                Crop::percent(10.0, 0.0, 0.0, 0.0),
+                false,
+            ),
             ("{}", CropAspect::Frame, Crop::default(), false),
-            (r#"{"cropAspect":"free"}"#, CropAspect::Free, Crop::default(), false),
-            (r#"{"cropAspect":"bogus","mirror":true}"#, CropAspect::Frame, Crop::default(), true),
-            (r#"{"cropAspect":null,"crop":{"left":10}}"#, CropAspect::Free, Crop::percent(10.0, 0.0, 0.0, 0.0), false),
-            (r#"{"cropAspect":[],"mirror":true,"crop":{"left":10}}"#, CropAspect::Free, Crop::percent(10.0, 0.0, 0.0, 0.0), true),
+            (
+                r#"{"cropAspect":"free"}"#,
+                CropAspect::Free,
+                Crop::default(),
+                false,
+            ),
+            (
+                r#"{"cropAspect":"bogus","mirror":true}"#,
+                CropAspect::Frame,
+                Crop::default(),
+                true,
+            ),
+            (
+                r#"{"cropAspect":null,"crop":{"left":10}}"#,
+                CropAspect::Free,
+                Crop::percent(10.0, 0.0, 0.0, 0.0),
+                false,
+            ),
+            (
+                r#"{"cropAspect":[],"mirror":true,"crop":{"left":10}}"#,
+                CropAspect::Free,
+                Crop::percent(10.0, 0.0, 0.0, 0.0),
+                true,
+            ),
         ] {
             std::fs::write(&path, json).unwrap();
             let s = Settings::load(&path);
-            assert_eq!((s.crop_aspect, s.crop, s.mirror), (Some(aspect), crop, mirror), "{json}");
+            assert_eq!(
+                (s.crop_aspect, s.crop, s.mirror),
+                (Some(aspect), crop, mirror),
+                "{json}"
+            );
         }
 
-        std::fs::write(&path, r#"{"wifiPhones": [{"id": "a"}, {"id": "a", "name": "x"}, {"id": ""}]}"#).unwrap();
-        assert_eq!(Settings::load(&path).wifi_phones, [WifiPhone { id: "a".into(), name: None, usb_serial: None }]);
+        std::fs::write(
+            &path,
+            r#"{"wifiPhones": [{"id": "a"}, {"id": "a", "name": "x"}, {"id": ""}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Settings::load(&path).wifi_phones,
+            [WifiPhone {
+                id: "a".into(),
+                name: None,
+                usb_serial: None
+            }]
+        );
 
         // A bad entry costs only itself.
         std::fs::write(
@@ -531,7 +761,14 @@ mod tests {
         .unwrap();
         let s = Settings::load(&path);
         assert!(s.mirror);
-        assert_eq!(s.wifi_phones, [WifiPhone { id: "c".into(), name: None, usb_serial: None }]);
+        assert_eq!(
+            s.wifi_phones,
+            [WifiPhone {
+                id: "c".into(),
+                name: None,
+                usb_serial: None
+            }]
+        );
         std::fs::write(&path, r#"{"mirror": true, "wifiPhones": {"id": "c"}}"#).unwrap();
         let s = Settings::load(&path);
         assert!(s.mirror && s.wifi_phones.is_empty());
@@ -564,10 +801,13 @@ mod tests {
         s.remember_wifi_phone("adb-1-x", None, None);
         assert!(s.forgotten_wifi.is_empty());
 
-        let s: Settings =
-            serde_json::from_str(r#"{"forgottenWifi": ["adb-1-x", 5, "", "adb-1-x", "10.0.0.2:5555"]}"#).unwrap();
+        let s: Settings = serde_json::from_str(
+            r#"{"forgottenWifi": ["adb-1-x", 5, "", "adb-1-x", "10.0.0.2:5555"]}"#,
+        )
+        .unwrap();
         assert_eq!(s.sanitized().forgotten_wifi, ["adb-1-x", "10.0.0.2:5555"]);
-        let s: Settings = serde_json::from_str(r#"{"mirror": true, "forgottenWifi": "adb-1-x"}"#).unwrap();
+        let s: Settings =
+            serde_json::from_str::<Settings>(r#"{"mirror": true, "forgottenWifi": "adb-1-x"}"#).unwrap();
         assert!(s.mirror && s.forgotten_wifi.is_empty());
     }
 
@@ -575,7 +815,12 @@ mod tests {
     fn bitrate_follows_resolution_and_fps_unless_set() {
         let mut s = Settings::default();
         assert_eq!(s.bitrate(), 12_000_000);
-        for (w, h, fps, mbps) in [(1080, 1920, 30, 12), (720, 1280, 30, 6), (2160, 3840, 30, 32), (1080, 1080, 60, 16)] {
+        for (w, h, fps, mbps) in [
+            (1080, 1920, 30, 12),
+            (720, 1280, 30, 6),
+            (2160, 3840, 30, 32),
+            (1080, 1080, 60, 16),
+        ] {
             (s.vcam_width, s.vcam_height, s.fps) = (w, h, fps);
             assert_eq!(s.bitrate(), mbps * 1_000_000);
         }
@@ -587,7 +832,10 @@ mod tests {
     fn crop_follows_rotation_and_mirror_in_source_coordinates() {
         let picture = (1920, 1080);
         let crop = Crop::percent(30.0, 40.0, 34.0, 46.0);
-        let old = Settings { crop, ..Settings::default() };
+        let old = Settings {
+            crop,
+            ..Settings::default()
+        };
         for (rotation, mirror, crop_aspect) in [
             (0, true, CropAspect::Frame),
             (180, false, CropAspect::Frame),
@@ -595,12 +843,24 @@ mod tests {
             (90, false, CropAspect::Free),
             (270, true, CropAspect::Free),
         ] {
-            let mut new = Settings { rotation, mirror, crop_aspect: Some(crop_aspect), ..old.clone() };
+            let mut new = Settings {
+                rotation,
+                mirror,
+                crop_aspect: Some(crop_aspect),
+                ..old.clone()
+            };
             follow_crop(&old, &mut new, false, picture);
-            assert_eq!(new.crop.in_source(rotation, mirror), crop, "{rotation}° mirror={mirror}");
+            assert_eq!(
+                new.crop.in_source(rotation, mirror),
+                crop,
+                "{rotation}° mirror={mirror}"
+            );
         }
 
-        let mut new = Settings { rotation: 90, ..old.clone() };
+        let mut new = Settings {
+            rotation: 90,
+            ..old.clone()
+        };
         follow_crop(&old, &mut new, false, picture);
         assert!(new.crop.fills_frame((1080, 1920), (1920, 1080)));
     }
@@ -608,16 +868,28 @@ mod tests {
     #[test]
     fn frame_crop_changes_shape_around_its_existing_center() {
         let crop = Crop::percent(30.0, 40.0, 34.0, 46.0);
-        let old = Settings { crop, ..Settings::default() };
-        let mut new = Settings { vcam_width: 1080, vcam_height: 1920, ..old.clone() };
+        let old = Settings {
+            crop,
+            ..Settings::default()
+        };
+        let mut new = Settings {
+            vcam_width: 1080,
+            vcam_height: 1920,
+            ..old.clone()
+        };
         follow_crop(&old, &mut new, false, (1920, 1080));
         assert!(new.crop.fills_frame((1920, 1080), (1080, 1920)));
-        let area = |c: Crop| f64::from(10_000 - c.left - c.right) * f64::from(10_000 - c.top - c.bottom);
+        let area =
+            |c: Crop| f64::from(10_000 - c.left - c.right) * f64::from(10_000 - c.top - c.bottom);
         assert!((area(new.crop) / area(crop) - 1.0).abs() <= 0.02);
         assert!((i32::from(new.crop.left) - i32::from(new.crop.right) + 1000).abs() <= 1);
         assert!((i32::from(new.crop.top) - i32::from(new.crop.bottom) + 1200).abs() <= 1);
 
-        let mut free = Settings { crop, crop_aspect: Some(CropAspect::Free), ..new.clone() };
+        let mut free = Settings {
+            crop,
+            crop_aspect: Some(CropAspect::Free),
+            ..new.clone()
+        };
         follow_crop(&old, &mut free, false, (1920, 1080));
         assert_eq!(free.crop, crop);
     }
@@ -625,11 +897,19 @@ mod tests {
     #[test]
     fn crop_following_respects_no_crop_and_explicit_edits() {
         let old = Settings::default();
-        let mut new = Settings { rotation: 90, vcam_width: 1080, vcam_height: 1920, ..old.clone() };
+        let mut new = Settings {
+            rotation: 90,
+            vcam_width: 1080,
+            vcam_height: 1920,
+            ..old.clone()
+        };
         follow_crop(&old, &mut new, false, (1920, 1080));
         assert!(new.crop.is_none());
 
-        let old = Settings { crop: Crop::percent(5.0, 0.0, 0.0, 0.0), ..old };
+        let old = Settings {
+            crop: Crop::percent(5.0, 0.0, 0.0, 0.0),
+            ..old
+        };
         let explicit = Crop::percent(25.0, 25.0, 0.0, 0.0);
         new.crop = explicit;
         follow_crop(&old, &mut new, true, (1920, 1080));
@@ -637,10 +917,100 @@ mod tests {
     }
 
     #[test]
+    fn data_saver_defaults_to_balanced_and_parses_profiles() {
+        let s: Settings = serde_json::from_str::<Settings>("{}").unwrap().sanitized();
+        assert_eq!(s.data_saver, DataSaver::Balanced);
+        let s: Settings = serde_json::from_str::<Settings>(r#"{"dataSaver":"off"}"#)
+            .unwrap()
+            .sanitized();
+        assert_eq!(s.data_saver, DataSaver::Off);
+        let s: Settings = serde_json::from_str::<Settings>(r#"{"dataSaver":"maximum"}"#)
+            .unwrap()
+            .sanitized();
+        assert_eq!(s.data_saver, DataSaver::Maximum);
+        let s: Settings = serde_json::from_str::<Settings>(r#"{"dataSaver":"smoother"}"#)
+            .unwrap()
+            .sanitized();
+        assert_eq!(s.data_saver, DataSaver::Smoother);
+        let s: Settings = serde_json::from_str::<Settings>(r#"{"dataSaver":"bogus"}"#)
+            .unwrap()
+            .sanitized();
+        assert_eq!(s.data_saver, DataSaver::Balanced);
+        // Serialized names must stay stable for the frontend patch contract.
+        assert_eq!(serde_json::to_string(&DataSaver::Off).unwrap(), "\"off\"");
+        assert_eq!(
+            serde_json::to_string(&DataSaver::Maximum).unwrap(),
+            "\"maximum\""
+        );
+        assert_eq!(
+            serde_json::to_string(&DataSaver::Balanced).unwrap(),
+            "\"balanced\""
+        );
+        assert_eq!(
+            serde_json::to_string(&DataSaver::Smoother).unwrap(),
+            "\"smoother\""
+        );
+    }
+
+    #[test]
+    fn data_saver_profiles_cap_size_fps_and_bitrate() {
+        let mut s = Settings::default();
+        // Wide 16:9: height caps the tier, width follows the aspect.
+        assert_eq!(
+            DataSaver::Maximum.capture_size(OutputAspect::Wide),
+            (480, 270)
+        );
+        assert_eq!(
+            DataSaver::Balanced.capture_size(OutputAspect::Wide),
+            (640, 360)
+        );
+        assert_eq!(
+            DataSaver::Smoother.capture_size(OutputAspect::Wide),
+            (640, 360)
+        );
+        assert_eq!(
+            DataSaver::Maximum.capture_size(OutputAspect::Portrait),
+            (480, 270)
+        );
+        assert_eq!(
+            DataSaver::Balanced.capture_size(OutputAspect::Standard),
+            (480, 360)
+        );
+        assert_eq!(
+            DataSaver::Balanced.capture_size(OutputAspect::Square),
+            (360, 360)
+        );
+        assert_eq!(DataSaver::Maximum.capture_fps(), 12);
+        assert_eq!(DataSaver::Balanced.capture_fps(), 15);
+        assert_eq!(DataSaver::Smoother.capture_fps(), 30);
+        assert_eq!(DataSaver::Maximum.bit_rate(), 250_000);
+        assert_eq!(DataSaver::Balanced.bit_rate(), 500_000);
+        assert_eq!(DataSaver::Smoother.bit_rate(), 1_000_000);
+        assert_eq!(DataSaver::Maximum.key_frame_interval(), 2);
+        assert_eq!(DataSaver::Balanced.key_frame_interval(), 2);
+        assert_eq!(DataSaver::Smoother.key_frame_interval(), 1);
+        assert_eq!(DataSaver::Off.mb_per_min(), 0);
+        assert_eq!(DataSaver::Maximum.mb_per_min(), 2);
+        assert_eq!(DataSaver::Balanced.mb_per_min(), 4);
+        assert_eq!(DataSaver::Smoother.mb_per_min(), 8);
+        // The saver never asks for more than the user's own output tier.
+        s.vcam_width = 720;
+        s.vcam_height = 1280;
+        assert_eq!(s.output_aspect(), OutputAspect::Portrait);
+        assert_eq!(
+            DataSaver::Balanced.capture_size(s.output_aspect()),
+            (640, 360)
+        );
+    }
+
+    #[test]
     fn presets_of_0_1_migrate() {
         let load = |json: &str| Settings::sanitized(serde_json::from_str(json).unwrap());
         let s = load(r#"{"quality": "smooth"}"#);
-        assert_eq!((s.fps, s.allow_high_speed, s.vcam_height, s.quality), (60, false, 1080, None));
+        assert_eq!(
+            (s.fps, s.allow_high_speed, s.vcam_height, s.quality),
+            (60, false, 1080, None)
+        );
         let s = load(r#"{"quality": "economy"}"#);
         assert_eq!((s.fps, s.vcam_width, s.vcam_height), (30, 1280, 720));
         let s = load(r#"{"quality": "economy", "vcamWidth": 3840, "vcamHeight": 2160}"#);
