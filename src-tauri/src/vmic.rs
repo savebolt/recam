@@ -1,4 +1,4 @@
-//! Sends phone audio to a selected Windows virtual cable using WASAPI.
+﻿//! Sends phone audio to a selected Windows virtual cable using WASAPI.
 
 #[cfg(target_arch = "x86_64")]
 mod vbcable;
@@ -73,7 +73,7 @@ pub enum CableKind {
     Voicemeeter,
     SteamStreaming,
     Other,
-    Plugcam,
+    Recam,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -122,7 +122,7 @@ pub fn preferred(devs: &[MicDevice]) -> Option<&MicDevice> {
         CableKind::VbCable => 0,
         CableKind::Voicemeeter => 1,
         CableKind::SteamStreaming => 2,
-        CableKind::Plugcam => 3,
+        CableKind::Recam => 3,
         CableKind::Other => 4,
     })
 }
@@ -569,7 +569,7 @@ mod tests {
     #[test]
     fn open_missing_device_returns_not_found() {
         let bus = AudioBus::new(MeterSlot::new());
-        assert!(matches!(VirtualMic::open(Some("nonexistent-plugcam-device-id"), bus), Err(VmicError::NotFound)));
+        assert!(matches!(VirtualMic::open(Some("nonexistent-Recam-device-id"), bus), Err(VmicError::NotFound)));
     }
 
     #[test]
@@ -629,3 +629,5 @@ mod tests {
         assert!(heard, "1 kHz tone did not reach {}", cable.app_name);
     }
 }
+
+

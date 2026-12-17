@@ -1,0 +1,87 @@
+name: recam-build
+
+# Compile Recam (isolated fork of Plugcam with com.recam.app) on GitHub's Windows runner
+on:
+  push:
+    branches: [main, recam, master]
+    tags: ["recam*", "v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Rust toolchain (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Show rebrand
+        run: |
+          Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json | Select productName, identifier, version | Format-List
+          Select-String src-tauri/Cargo.toml -Pattern '^name =' | Select -First 5
+
+      - name: Build recam_cam.dll (x64, Win32)
+        run: ./scripts/vcam-build.ps1
+
+      - name: Stage adb and camera DLLs
+        run: ./scripts/stage-resources.ps1 -Download
+
+      - name: Install frontend deps
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Installer (no updater signing)
+        run: |
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Out-File -Encoding ascii "$env:RUNNER_TEMP/no-updater.json"
+          pnpm tauri build --config "$env:RUNNER_TEMP/no-updater.json"
+
+      - name: Build portable zip
+        run: ./scripts/portable.ps1
+
+      - name: List artifacts
+        run: |
+          Write-Host "=== NSIS ==="
+          Get-ChildItem src-tauri/target/release/bundle/nsis -Recurse | Format-Table Name, Length
+          Write-Host "=== Portable ==="
+          Get-ChildItem src-tauri/target/release/bundle/portable -Recurse | Format-Table Name, Length
+          Write-Host "=== EXE ==="
+          Get-ChildItem src-tauri/target/release/*.exe | Format-Table Name, Length
+
+      - name: Check installer size
+        run: |
+          $budget = 25 * 1024 * 1024
+          $installers = @(Get-ChildItem -LiteralPath src-tauri/target/release/bundle/nsis -Filter '*.exe' -File -ErrorAction SilentlyContinue)
+          if ($installers.Count -eq 0) { throw 'No NSIS installer found' }
+          foreach ($installer in $installers) {
+            Write-Host ('{0}: {1:N2} MiB' -f $installer.Name, ($installer.Length / 1MB))
+            if ($installer.Length -gt $budget) { throw "Installer too big: $($installer.Name)" }
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Recam-Installer
+          path: src-tauri/target/release/bundle/nsis/*.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Recam-Portable
+          path: src-tauri/target/release/bundle/portable/*.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Recam-exe-only
+          path: src-tauri/target/release/recam.exe

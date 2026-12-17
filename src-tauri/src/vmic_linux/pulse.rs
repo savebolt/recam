@@ -1,4 +1,4 @@
-//! PulseAudio's native control socket and module-pipe-source PCM transport.
+﻿//! PulseAudio's native control socket and module-pipe-source PCM transport.
 
 use std::env;
 use std::fs::{self, File, OpenOptions, Permissions};
@@ -26,7 +26,7 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 const WSLSOCKET: &str = "/mnt/wslg/PulseServer";
 const WSL_NATIVE: &str = "/mnt/wslg/runtime-dir/pulse/native";
 const MODULE: &str = "module-pipe-source";
-const OWNER: &str = "plugcam.owner=1";
+const OWNER: &str = "Recam.owner=1";
 const LATENCY_MS: u64 = 20;
 const PERIOD: Duration = Duration::from_millis(LATENCY_MS);
 const FRAMES: usize = RATE as usize * LATENCY_MS as usize / 1000;
@@ -191,7 +191,7 @@ impl Connection {
             return Err(Error::Message(format!("native protocol {version} is older than {VERSION}")));
         }
         let reply =
-            connection.request(Command::SetClientName, &[Tag::Proplist(vec![("application.name", b"Plugcam\0")])])?;
+            connection.request(Command::SetClientName, &[Tag::Proplist(vec![("application.name", b"Recam\0")])])?;
         Tags(&reply).u32()?;
         Ok(connection)
     }
@@ -319,14 +319,14 @@ fn cookie() -> [u8; COOKIE_BYTES] {
 }
 
 fn fifo_path(socket: &Path) -> PathBuf {
-    let file = format!("plugcam-mic-{}.fifo", std::process::id());
+    let file = format!("Recam-mic-{}.fifo", std::process::id());
     // WSLg's PulseAudio runs in the system distro's mount namespace.
     if socket == Path::new(WSLSOCKET) || socket == Path::new(WSL_NATIVE) {
         return Path::new(WSL_NATIVE).with_file_name(file);
     }
     env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()).map_or_else(
         // SAFETY: geteuid has no preconditions.
-        || PathBuf::from(format!("/tmp/plugcam-mic-{}-{}.fifo", unsafe { libc::geteuid() }, std::process::id())),
+        || PathBuf::from(format!("/tmp/Recam-mic-{}-{}.fifo", unsafe { libc::geteuid() }, std::process::id())),
         |dir| PathBuf::from(dir).join(file),
     )
 }
@@ -407,7 +407,7 @@ impl Source {
         let lost = Arc::new(OnceLock::new());
         let stop_writer = stop.clone();
         let writer_lost = lost.clone();
-        let writer = thread::Builder::new().name("plugcam-pulse-mic".into()).spawn(move || {
+        let writer = thread::Builder::new().name("Recam-pulse-mic".into()).spawn(move || {
             if let Err(error) = write_audio(file, control, &bus, &stop_writer) {
                 let _ = writer_lost.set(error.to_string());
             }
@@ -507,10 +507,10 @@ mod tests {
     fn only_removes_pipe_source_modules_with_the_exact_owner_marker() {
         assert!(owned_module(
             Some(MODULE),
-            Some("source_properties='device.description=\"Plugcam Microphone\" plugcam.owner=1'")
+            Some("source_properties='device.description=\"Recam Microphone\" Recam.owner=1'")
         ));
-        assert!(!owned_module(Some(MODULE), Some("source_name=plugcam_mic")));
-        assert!(!owned_module(Some(MODULE), Some("source_properties='plugcam.owner=10'")));
+        assert!(!owned_module(Some(MODULE), Some("source_name=Recam_mic")));
+        assert!(!owned_module(Some(MODULE), Some("source_properties='Recam.owner=10'")));
         assert!(!owned_module(Some("module-null-source"), Some(OWNER)));
         assert!(!owned_module(Some(MODULE), None));
     }
@@ -537,7 +537,7 @@ mod tests {
             bus,
             &[
                 "parec",
-                "--device=plugcam_mic",
+                "--device=Recam_mic",
                 "--raw",
                 "--format=float32le",
                 "--rate=48000",
@@ -554,3 +554,4 @@ mod tests {
         assert_eq!(observer.default_source().unwrap(), default);
     }
 }
+

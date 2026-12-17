@@ -1,12 +1,12 @@
-# Registers (or with -Unregister, removes) "Plugcam Camera" from vcam\dist for development.
+﻿# Registers (or with -Unregister, removes) "Recam Camera" from vcam\dist for development.
 # Needs admin rights: the script re-launches itself elevated (UAC prompt).
 param([switch]$Unregister)
 
 $ErrorActionPreference = 'Stop'
 $bin = Join-Path $PSScriptRoot '..\vcam\dist\bin' | Resolve-Path
 $targets = @(
-    @{ Exe = "$env:WINDIR\System32\regsvr32.exe"; Dll = "$bin\x64\plugcam_cam.dll" },
-    @{ Exe = "$env:WINDIR\SysWOW64\regsvr32.exe"; Dll = "$bin\Win32\plugcam_cam.dll" }
+    @{ Exe = "$env:WINDIR\System32\regsvr32.exe"; Dll = "$bin\x64\recam_cam.dll" },
+    @{ Exe = "$env:WINDIR\SysWOW64\regsvr32.exe"; Dll = "$bin\Win32\recam_cam.dll" }
 )
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -26,3 +26,4 @@ foreach ($t in $targets) {
     if ($p.ExitCode -ne 0) { $failed++ }
 }
 exit $failed
+

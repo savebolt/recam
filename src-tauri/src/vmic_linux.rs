@@ -1,4 +1,4 @@
-//! User-space virtual microphone for Linux audio servers.
+﻿//! User-space virtual microphone for Linux audio servers.
 
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -13,8 +13,8 @@ mod pulse;
 #[path = "vmic_linux/pw.rs"]
 mod pw;
 
-const DEVICE_ID: &str = "plugcam_mic";
-const DEVICE_NAME: &str = "Plugcam Microphone";
+const DEVICE_ID: &str = "recam_mic";
+const DEVICE_NAME: &str = "Recam Microphone";
 
 #[derive(Debug, thiserror::Error)]
 pub enum VmicError {
@@ -37,7 +37,7 @@ pub enum CableKind {
     Voicemeeter,
     SteamStreaming,
     Other,
-    Plugcam,
+    Recam,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -71,11 +71,11 @@ pub fn supported() -> bool {
 }
 
 pub fn devices() -> Vec<MicDevice> {
-    vec![plugcam_device()]
+    vec![recam_device()]
 }
 
-fn plugcam_device() -> MicDevice {
-    MicDevice { id: DEVICE_ID.into(), name: DEVICE_NAME.into(), app_name: DEVICE_NAME.into(), kind: CableKind::Plugcam }
+fn recam_device() -> MicDevice {
+    MicDevice { id: DEVICE_ID.into(), name: DEVICE_NAME.into(), app_name: DEVICE_NAME.into(), kind: CableKind::Recam }
 }
 
 pub fn preferred(devs: &[MicDevice]) -> Option<&MicDevice> {
@@ -83,7 +83,7 @@ pub fn preferred(devs: &[MicDevice]) -> Option<&MicDevice> {
         CableKind::VbCable => 0,
         CableKind::Voicemeeter => 1,
         CableKind::SteamStreaming => 2,
-        CableKind::Plugcam => 3,
+        CableKind::Recam => 3,
         CableKind::Other => 4,
     })
 }
@@ -112,7 +112,7 @@ impl VirtualMic {
                 }
             }
         };
-        Ok(Self { device: plugcam_device(), source })
+        Ok(Self { device: recam_device(), source })
     }
 
     pub fn device(&self) -> &MicDevice {
@@ -182,14 +182,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn linux_microphone_is_supported_and_exposes_plugcam_device() {
+    fn linux_microphone_is_supported_and_exposes_recam_device() {
         assert!(supported());
         let devs = devices();
         assert_eq!(devs.len(), 1);
         assert_eq!(devs[0].id, DEVICE_ID);
         assert_eq!(devs[0].name, DEVICE_NAME);
         assert_eq!(devs[0].app_name, DEVICE_NAME);
-        assert_eq!(devs[0].kind, CableKind::Plugcam);
+        assert_eq!(devs[0].kind, CableKind::Recam);
         assert_eq!(preferred(&devs), Some(&devs[0]));
         assert_eq!(install(), Ok(InstallOutcome::NotNeeded));
     }
@@ -237,3 +237,4 @@ mod live_tests {
         assert!(peak > 0.15 && cycles > 600);
     }
 }
+

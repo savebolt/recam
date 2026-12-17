@@ -1,4 +1,4 @@
-//! "Plugcam Camera": the DirectShow virtual camera from our Softcam fork (`vcam/`).
+﻿//! "Recam Camera": the DirectShow virtual camera from our Softcam fork (`vcam/`).
 //!
 //! The DLL is loaded at runtime so the same binary works whether it sits next to the
 //! exe (installed app) or in `vcam/dist` (development). Registration with regsvr32 is
@@ -16,7 +16,7 @@ type SendFrame = unsafe extern "C" fn(camera: *mut c_void, image_bits: *const c_
 type IsConnected = unsafe extern "C" fn(camera: *mut c_void) -> bool;
 
 /// Receivers close the previous shared memory asynchronously after `scDeleteCamera` (about
-/// 40–100 ms on a clean resize, or up to Softcam's 500 ms watchdog timeout after a crash), so
+/// 40â€“100 ms on a clean resize, or up to Softcam's 500 ms watchdog timeout after a crash), so
 /// camera creation retries briefly before reporting busy.
 const CREATE_RETRY_TIMEOUT: Duration = Duration::from_millis(750);
 const CREATE_RETRY_INTERVAL: Duration = Duration::from_millis(25);
@@ -28,17 +28,17 @@ pub enum VcamError {
     #[error("width and height must be positive multiples of 4, got {0}x{1}")]
     BadSize(u32, u32),
     #[error(
-        "Plugcam Camera is in use by another video app or another Plugcam instance; \
-         close apps using Plugcam Camera and try again"
+        "Recam Camera is in use by another video app or another Recam instance; \
+         close apps using Recam Camera and try again"
     )]
     Busy,
     #[error("{0}")]
     NotFound(String),
 }
 
-/// The camera DLL: bundled, `PLUGCAM_VCAM_DLL`, or the development build in `vcam/dist`.
+/// The camera DLL: bundled, `RECAM_VCAM_DLL`, or the development build in `vcam/dist`.
 pub fn locate() -> Result<std::path::PathBuf, VcamError> {
-    crate::resources::vcam_dll().ok_or_else(|| VcamError::NotFound("plugcam_cam.dll not found".into()))
+    crate::resources::vcam_dll().ok_or_else(|| VcamError::NotFound("recam_cam.dll not found".into()))
 }
 
 /// Path of the registered camera DLL, if the camera is installed.
@@ -143,12 +143,12 @@ mod tests {
     };
     use windows::core::{GUID, HRESULT, IUnknown, Interface};
 
-    /// Tests that touch the global `Plugcam Camera/SharedMemory` kernel object must not overlap.
+    /// Tests that touch the global `Recam Camera/SharedMemory` kernel object must not overlap.
     static SHARED_CAMERA_LOCK: Mutex<()> = Mutex::new(());
 
     const FILE_MAP_READ: u32 = 0x0004;
-    const SHARED_MEMORY_NAME: &CStr = c"Plugcam Camera/SharedMemory";
-    const CLSID_PLUGCAM_CAMERA: GUID = GUID::from_u128(0x518d4949_2206_4a92_b74a_6cf1c7348605);
+    const SHARED_MEMORY_NAME: &CStr = c"Recam Camera/SharedMemory";
+    const CLSID_Recam_CAMERA: GUID = GUID::from_u128(0xa7e3c9d1_4b2f_4a8e_9c1d_3e5f7a8b9c0d);
     const CLSID_FILTER_GRAPH_NO_THREAD: GUID = GUID::from_u128(0xe436ebb8_524f_11ce_9f53_0020af0ba770);
     const CLSID_NULL_RENDERER: GUID = GUID::from_u128(0xc1f400a4_3f08_11d3_9f0b_006008039e37);
     const IID_IBASE_FILTER: GUID = GUID::from_u128(0x56a86895_0ad4_11ce_b03a_0020af0ba770);
@@ -249,7 +249,7 @@ mod tests {
     }
 
     fn test_dll() -> Option<PathBuf> {
-        let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(r"..\vcam\dist\bin\x64\plugcam_cam.dll");
+        let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(r"..\vcam\dist\bin\x64\recam_cam.dll");
         if dev.is_file() {
             return Some(dev);
         }
@@ -285,10 +285,10 @@ mod tests {
     #[test]
     fn recreates_at_new_size_when_receiver_releases_shared_memory_shortly_after_delete() {
         let _guard = SHARED_CAMERA_LOCK.lock().unwrap();
-        let dll = test_dll().expect("plugcam_cam.dll must be built or staged for vcam tests");
+        let dll = test_dll().expect("recam_cam.dll must be built or staged for vcam tests");
 
         let landscape = VirtualCamera::create(&dll, 1920, 1080).expect("create initial 16:9 camera");
-        let receiver = SharedMemoryGuard::open().expect("receiver opens Plugcam Camera/SharedMemory");
+        let receiver = SharedMemoryGuard::open().expect("receiver opens Recam Camera/SharedMemory");
         drop(landscape);
 
         let releaser = std::thread::spawn(move || {
@@ -303,16 +303,16 @@ mod tests {
     #[test]
     fn returns_busy_error_when_shared_memory_stays_held_past_timeout() {
         let _guard = SHARED_CAMERA_LOCK.lock().unwrap();
-        let dll = test_dll().expect("plugcam_cam.dll must be built or staged for vcam tests");
+        let dll = test_dll().expect("recam_cam.dll must be built or staged for vcam tests");
 
         let landscape = VirtualCamera::create(&dll, 1920, 1080).expect("create initial 16:9 camera");
-        let receiver = SharedMemoryGuard::open().expect("receiver opens Plugcam Camera/SharedMemory");
+        let receiver = SharedMemoryGuard::open().expect("receiver opens Recam Camera/SharedMemory");
         drop(landscape);
 
         let err = VirtualCamera::create(&dll, 1080, 1920).err().expect("create should fail while held");
         assert!(matches!(err, VcamError::Busy), "unexpected error: {err}");
         let text = err.to_string();
-        assert!(text.contains("another video app") && text.contains("Plugcam"), "{text}");
+        assert!(text.contains("another video app") && text.contains("Recam"), "{text}");
 
         drop(receiver);
         let recovered = VirtualCamera::create(&dll, 1080, 1920).expect("create succeeds once handle closes");
@@ -322,19 +322,19 @@ mod tests {
     #[test]
     fn idle_directshow_filter_does_not_block_resize_or_report_connected() {
         let _guard = SHARED_CAMERA_LOCK.lock().unwrap();
-        let dll = test_dll().expect("plugcam_cam.dll must be built or staged for vcam tests");
+        let dll = test_dll().expect("recam_cam.dll must be built or staged for vcam tests");
 
         let landscape = VirtualCamera::create(&dll, 1920, 1080).expect("create initial 16:9 camera");
 
         unsafe {
             let com_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let lib = Library::new(&dll).expect("load plugcam_cam.dll");
+            let lib = Library::new(&dll).expect("load recam_cam.dll");
             let get_class_object = *lib
                 .get::<DllGetClassObject>(b"DllGetClassObject\0")
                 .expect("DllGetClassObject export");
 
             let mut factory_ptr: *mut c_void = std::ptr::null_mut();
-            let hr = get_class_object(&CLSID_PLUGCAM_CAMERA, &IClassFactory::IID, &mut factory_ptr);
+            let hr = get_class_object(&CLSID_Recam_CAMERA, &IClassFactory::IID, &mut factory_ptr);
             assert!(hr.is_ok() && !factory_ptr.is_null(), "DllGetClassObject failed: {hr:?}");
             let factory = IClassFactory::from_raw(factory_ptr);
 
@@ -360,7 +360,7 @@ mod tests {
     #[test]
     fn paused_directshow_graph_releases_shared_memory_and_keeps_original_format() {
         let _guard = SHARED_CAMERA_LOCK.lock().unwrap();
-        let dll = test_dll().expect("plugcam_cam.dll must be built or staged for vcam tests");
+        let dll = test_dll().expect("recam_cam.dll must be built or staged for vcam tests");
 
         let landscape = VirtualCamera::create(&dll, 1920, 1080).expect("create initial 16:9 camera");
         let frame = vec![0u8; landscape.frame_len()];
@@ -368,13 +368,13 @@ mod tests {
 
         unsafe {
             let com_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let lib = Library::new(&dll).expect("load plugcam_cam.dll");
+            let lib = Library::new(&dll).expect("load recam_cam.dll");
             let get_class_object = *lib
                 .get::<DllGetClassObject>(b"DllGetClassObject\0")
                 .expect("DllGetClassObject export");
 
             let mut factory_ptr = std::ptr::null_mut();
-            let hr = get_class_object(&CLSID_PLUGCAM_CAMERA, &IClassFactory::IID, &mut factory_ptr);
+            let hr = get_class_object(&CLSID_Recam_CAMERA, &IClassFactory::IID, &mut factory_ptr);
             assert!(hr.is_ok() && !factory_ptr.is_null(), "DllGetClassObject failed: {hr:?}");
             let factory = IClassFactory::from_raw(factory_ptr);
             let softcam_unk: IUnknown = factory.CreateInstance(None).expect("create Softcam filter");
@@ -392,7 +392,7 @@ mod tests {
             let connect_direct: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void, *const c_void) -> HRESULT =
                 std::mem::transmute(vtable_fn(graph, 7));
 
-            let name_cam: Vec<u16> = "Plugcam Camera\0".encode_utf16().collect();
+            let name_cam: Vec<u16> = "Recam Camera\0".encode_utf16().collect();
             let name_null: Vec<u16> = "Null Renderer\0".encode_utf16().collect();
             assert!(add_filter(graph, softcam, name_cam.as_ptr()).is_ok());
             assert!(add_filter(graph, null_renderer, name_null.as_ptr()).is_ok());
@@ -467,3 +467,4 @@ mod tests {
         }
     }
 }
+

@@ -1,4 +1,4 @@
-//! "Plugcam Camera" on Linux: a v4l2loopback output device fed with planar YUV 4:2:0 (YU12).
+﻿//! "Recam Camera" on Linux: a v4l2loopback output device fed with planar YUV 4:2:0 (YU12).
 //!
 //! The device is found through sysfs without opening any `/dev/video*` node, so a real webcam
 //! is never touched (opening one can light its LED). The chosen node is then checked with
@@ -33,10 +33,10 @@ pub enum VcamError {
 }
 
 /// Card label the setup gives the loopback device; discovery prefers it.
-const CARD_LABEL: &str = "Plugcam Camera";
+const CARD_LABEL: &str = "Recam Camera";
 /// Driver name v4l2loopback reports in `VIDIOC_QUERYCAP`.
 const LOOPBACK_DRIVER: &[u8] = b"v4l2 loopback";
-const DEVICE_ENV: &str = "PLUGCAM_VCAM_DEVICE";
+const DEVICE_ENV: &str = "RECAM_VCAM_DEVICE";
 
 // ---- V4L2 ABI (64-bit) -------------------------------------------------------------------
 
@@ -177,7 +177,7 @@ impl VirtualCamera {
         let driver = c_str(&caps.driver);
         if driver != LOOPBACK_DRIVER {
             return Err(VcamError::NotLoopback(format!(
-                "{shown} is a {:?} device, not a v4l2loopback virtual camera; Plugcam will not write to it",
+                "{shown} is a {:?} device, not a v4l2loopback virtual camera; recam will not write to it",
                 String::from_utf8_lossy(driver)
             )));
         }
@@ -204,7 +204,7 @@ impl VirtualCamera {
             return Err(if e.raw_os_error() == Some(libc::EBUSY) {
                 VcamError::Busy(format!(
                     "{shown} is in use by another video app at a different size; close the apps \
-                     using Plugcam Camera to switch it to {width}x{height}"
+                     using Recam Camera to switch it to {width}x{height}"
                 ))
             } else {
                 VcamError::Io(std::io::Error::new(e.kind(), format!("{shown}: cannot set {width}x{height} YU12: {e}")))
@@ -292,14 +292,14 @@ fn bgr_to_i420(bgr: &[u8], width: u32, height: u32, out: &mut [u8]) -> Result<()
 
 // ---- Discovery ---------------------------------------------------------------------------
 
-/// The camera device to open: `PLUGCAM_VCAM_DEVICE`, else the v4l2loopback device named
-/// "Plugcam Camera", else the lowest-numbered virtual video device.
+/// The camera device to open: `RECAM_VCAM_DEVICE`, else the v4l2loopback device named
+/// "Recam Camera", else the lowest-numbered virtual video device.
 pub fn locate() -> Result<PathBuf, VcamError> {
     discover_in(Path::new("/sys/class/video4linux"), Path::new("/dev"), std::env::var_os(DEVICE_ENV)).ok_or_else(
         || {
             VcamError::NotFound(
-                "no virtual camera found: the v4l2loopback module is not loaded (set up Plugcam Camera, \
-                 or run `sudo modprobe v4l2loopback card_label=\"Plugcam Camera\" exclusive_caps=1`)"
+                "no virtual camera found: the v4l2loopback module is not loaded (set up Recam Camera, \
+                 or run `sudo modprobe v4l2loopback card_label=\"Recam Camera\" exclusive_caps=1`)"
                     .into(),
             )
         },
@@ -313,7 +313,7 @@ pub fn installed() -> Option<String> {
 
 /// Finds the camera node without opening any device. `sys_video4linux` is
 /// `<sysfs>/class/video4linux`; only entries resolving under `<sysfs>/devices/virtual` count,
-/// so real webcams (under `devices/pci…`, `devices/platform…`) are skipped.
+/// so real webcams (under `devices/pciâ€¦`, `devices/platformâ€¦`) are skipped.
 fn discover_in(sys_video4linux: &Path, dev_dir: &Path, env_override: Option<OsString>) -> Option<PathBuf> {
     if let Some(device) = env_override.filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(device));
@@ -355,12 +355,12 @@ if ! modinfo v4l2loopback >/dev/null 2>&1; then
   exit 3
 fi
 
-persist_plugcam_config() {
-  printf 'v4l2loopback\n' > /etc/modules-load.d/plugcam.conf || exit 1
-  printf 'options v4l2loopback devices=1 card_label="Plugcam Camera" exclusive_caps=1\n' > /etc/modprobe.d/plugcam.conf || exit 1
+persist_recam_config() {
+  printf 'v4l2loopback\n' > /etc/modules-load.d/recam.conf || exit 1
+  printf 'options v4l2loopback devices=1 card_label="Recam Camera" exclusive_caps=1\n' > /etc/modprobe.d/recam.conf || exit 1
 }
 
-plugcam_found=0
+recam_found=0
 virtual_devices=0
 for device in /sys/class/video4linux/video*; do
   case "$(readlink -f "$device")" in
@@ -368,29 +368,29 @@ for device in /sys/class/video4linux/video*; do
     *) continue ;;
   esac
   virtual_devices=$((virtual_devices + 1))
-  if grep -qx 'Plugcam Camera' "$device/name" 2>/dev/null; then
-    plugcam_found=1
+  if grep -qx 'Recam Camera' "$device/name" 2>/dev/null; then
+    recam_found=1
   fi
 done
 
-if [ "$plugcam_found" -eq 1 ]; then
+if [ "$recam_found" -eq 1 ]; then
   # Other virtual devices may share the module's boot configuration.
   if [ "$virtual_devices" -eq 1 ]; then
-    persist_plugcam_config
+    persist_recam_config
   fi
   exit 0
 fi
 
 if [ -d /sys/module/v4l2loopback ]; then
   if command -v v4l2loopback-ctl >/dev/null 2>&1 &&
-     v4l2loopback-ctl add -n "Plugcam Camera" -x 1; then
+     v4l2loopback-ctl add -n "Recam Camera" -x 1; then
     exit 0
   fi
   exit 4
 fi
 
-persist_plugcam_config
-modprobe v4l2loopback devices=1 card_label="Plugcam Camera" exclusive_caps=1 || exit 5
+persist_recam_config
+modprobe v4l2loopback devices=1 card_label="Recam Camera" exclusive_caps=1 || exit 5
 "#;
 
 /// Sets up the virtual camera with administrator rights through polkit. An existing
@@ -403,7 +403,7 @@ pub fn install() -> Result<(), String> {
         .map_err(|e| {
             if e.kind() == ErrorKind::NotFound {
                 "pkexec is not installed: install polkit, or run as root: modprobe v4l2loopback \
-                 devices=1 card_label=\"Plugcam Camera\" exclusive_caps=1"
+                 devices=1 card_label=\"Recam Camera\" exclusive_caps=1"
                     .to_string()
             } else {
                 format!("cannot run pkexec: {e}")
@@ -413,15 +413,15 @@ pub fn install() -> Result<(), String> {
     let stderr = stderr.trim();
     match output.status.code() {
         Some(0) => {
-            log::info!("v4l2loopback set up as Plugcam Camera");
+            log::info!("v4l2loopback set up as Recam Camera");
             Ok(())
         }
         Some(126 | 127) => Err("administrator rights were not granted".into()),
         Some(3) => Err("the v4l2loopback kernel module is not installed: install the v4l2loopback-dkms \
                         package (and kernel headers), then try again"
             .into()),
-        Some(4) => Err("v4l2loopback is already loaded by another app (such as OBS). Plugcam will not \
-                        unload it. Install or update v4l2loopback-ctl to add Plugcam Camera alongside it."
+        Some(4) => Err("v4l2loopback is already loaded by another app (such as OBS). recam will not \
+                        unload it. Install or update v4l2loopback-ctl to add Recam Camera alongside it."
             .into()),
         Some(5) => Err(format!("cannot load v4l2loopback: {stderr}")),
         code => Err(format!("camera setup failed ({}): {stderr}", code.map_or("signal".into(), |c| c.to_string()))),
@@ -443,7 +443,7 @@ mod tests {
     #[test]
     fn setup_script_can_add_a_device_to_the_loaded_module() {
         assert!(SETUP_SCRIPT.contains("command -v v4l2loopback-ctl"));
-        assert!(SETUP_SCRIPT.contains(r#"v4l2loopback-ctl add -n "Plugcam Camera" -x 1"#));
+        assert!(SETUP_SCRIPT.contains(r#"v4l2loopback-ctl add -n "Recam Camera" -x 1"#));
     }
 
     #[test]
@@ -499,7 +499,7 @@ mod tests {
     }
 
     /// A throwaway sysfs + /dev tree: `<root>/sys/class/video4linux/videoN` symlinks into
-    /// `<root>/sys/devices/{virtual|pci0000:00/…}/video4linux/videoN`.
+    /// `<root>/sys/devices/{virtual|pci0000:00/â€¦}/video4linux/videoN`.
     struct FakeSys {
         root: PathBuf,
     }
@@ -508,7 +508,7 @@ mod tests {
         fn new() -> Self {
             static N: AtomicU32 = AtomicU32::new(0);
             let root = std::env::temp_dir().join(format!(
-                "plugcam-vcam-test-{}-{}",
+                "recam-vcam-test-{}-{}",
                 std::process::id(),
                 N.fetch_add(1, Ordering::Relaxed)
             ));
@@ -557,10 +557,10 @@ mod tests {
     }
 
     #[test]
-    fn sysfs_discovery_prefers_plugcam_camera() {
+    fn sysfs_discovery_prefers_recam_camera() {
         let sys = FakeSys::new();
         sys.add(0, true, "OBS Virtual Camera");
-        sys.add(2, true, "Plugcam Camera");
+        sys.add(2, true, "Recam Camera");
         sys.add(10, true, "Another loopback");
         assert_eq!(sys.discover(), Some(sys.dev().join("video2")));
     }
@@ -578,14 +578,14 @@ mod tests {
     fn sysfs_discovery_finds_nothing_without_a_virtual_device() {
         let sys = FakeSys::new();
         sys.add(0, false, "Integrated Camera");
-        sys.add(2, false, "Plugcam Camera");
+        sys.add(2, false, "Recam Camera");
         assert_eq!(sys.discover(), None);
     }
 
     #[test]
     fn sysfs_discovery_needs_the_dev_node() {
         let sys = FakeSys::new();
-        sys.add(3, true, "Plugcam Camera");
+        sys.add(3, true, "Recam Camera");
         sys.add(5, true, "Other");
         std::fs::remove_file(sys.dev().join("video3")).unwrap();
         assert_eq!(sys.discover(), Some(sys.dev().join("video5")));
@@ -594,7 +594,7 @@ mod tests {
     #[test]
     fn sysfs_discovery_honors_env_override() {
         let sys = FakeSys::new();
-        sys.add(2, true, "Plugcam Camera");
+        sys.add(2, true, "Recam Camera");
         let forced = discover_in(&sys.class(), &sys.dev(), Some("/dev/video7".into()));
         assert_eq!(forced, Some(PathBuf::from("/dev/video7")));
         assert_eq!(discover_in(&sys.class(), &sys.dev(), Some("".into())), Some(sys.dev().join("video2")));
@@ -626,3 +626,5 @@ mod tests {
         near(planes([0, 0, 255]), (81, 90, 240)); // red
     }
 }
+
+

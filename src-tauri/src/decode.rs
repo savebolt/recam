@@ -1,4 +1,4 @@
-//! H.264 → NV12 with the decoder built into Windows (Media Foundation `CMSH264DecoderMFT`),
+﻿//! H.264 â†’ NV12 with the decoder built into Windows (Media Foundation `CMSH264DecoderMFT`),
 //! in low-latency mode so every access unit comes out as soon as it goes in.
 //!
 //! The decoder runs on the GPU (DXVA through Direct3D 11) when it can: decoding 1080p on the
@@ -73,9 +73,9 @@ pub struct H264Decoder {
 
 impl H264Decoder {
     /// `width`/`height` come from the scrcpy session packet; the decoder confirms or corrects them.
-    /// Uses the GPU unless it failed recently or `PLUGCAM_SOFTWARE_DECODE` is set.
+    /// Uses the GPU unless it failed recently or `RECAM_SOFTWARE_DECODE` is set.
     pub fn new(width: u32, height: u32) -> Result<Self, DecodeError> {
-        let software = gpu_failed_recently() || std::env::var_os("PLUGCAM_SOFTWARE_DECODE").is_some();
+        let software = gpu_failed_recently() || std::env::var_os("RECAM_SOFTWARE_DECODE").is_some();
         if !software {
             match Self::open(width, height, true) {
                 // Without a usable device `open` already fell back to the CPU.
@@ -611,3 +611,4 @@ impl Drop for MfRuntime {
         }
     }
 }
+

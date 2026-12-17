@@ -1,19 +1,19 @@
 [package]
-name = "plugcam"
+name = "recam"
 version = "0.4.1"
 edition = "2024"
 license = "Apache-2.0"
 description = "Android phone camera and microphone for Windows and Linux"
 publish = false
 
-default-run = "plugcam"
+default-run = "recam"
 
 [lib]
-name = "plugcam"
+name = "recam"
 path = "src/lib.rs"
 
 [[bin]]
-name = "plugcam"
+name = "recam"
 path = "src/main.rs"
 
 [dependencies]
@@ -58,7 +58,7 @@ incremental = false
 [profile.dev.package."*"]
 opt-level = 3
 
-[profile.dev.package.plugcam]
+[profile.dev.package.recam]
 opt-level = 3
 
 [profile.release]
@@ -93,3 +93,5 @@ inherits = "release"
 codegen-units = 16
 lto = false
 incremental = true
+
+

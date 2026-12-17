@@ -1,4 +1,4 @@
-//! The portable build: a folder with `Plugcam.exe`, `resources\` and `portable.txt`, run from
+﻿//! The portable build: a folder with `Recam.exe`, `resources\` and `portable.txt`, run from
 //! anywhere without installing. It keeps its data next to the exe, registers the camera itself
 //! (one administrator prompt) and updates by swapping its own files.
 
@@ -17,7 +17,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 /// Its presence next to the exe turns the portable mode on.
 pub const MARKER: &str = "portable.txt";
-/// `Plugcam.exe --camera register|unregister`: what the elevated copy of the app does.
+/// `Recam.exe --camera register|unregister`: what the elevated copy of the app does.
 pub const CAMERA_ARG: &str = "--camera";
 /// `--wait-pid <pid>`: the updated app waits for the old one to exit before starting.
 pub const WAIT_PID_ARG: &str = "--wait-pid";
@@ -26,7 +26,7 @@ const OLD_SUFFIX: &str = ".old";
 /// The exe's path as it was at start: the running file gets renamed during an update.
 fn exe_path() -> &'static Path {
     static EXE: OnceLock<PathBuf> = OnceLock::new();
-    EXE.get_or_init(|| std::env::current_exe().unwrap_or_else(|_| PathBuf::from("Plugcam.exe")))
+    EXE.get_or_init(|| std::env::current_exe().unwrap_or_else(|_| PathBuf::from("Recam.exe")))
 }
 
 fn exe_dir() -> &'static Path {
@@ -79,12 +79,12 @@ fn wait_for_exit(pid: u32, timeout: Duration) {
 
 /// The two camera DLLs: x64 for 64-bit apps, x86 for 32-bit ones.
 fn camera_dlls() -> Result<(PathBuf, Option<PathBuf>), String> {
-    let x64 = crate::resources::find("plugcam_cam.dll", "PLUGCAM_VCAM_DLL").ok_or("plugcam_cam.dll not found")?;
-    let x86 = x64.parent().map(|d| d.join("x86").join("plugcam_cam.dll")).filter(|p| p.is_file());
+    let x64 = crate::resources::find("recam_cam.dll", "RECAM_VCAM_DLL").ok_or("recam_cam.dll not found")?;
+    let x86 = x64.parent().map(|d| d.join("x86").join("recam_cam.dll")).filter(|p| p.is_file());
     Ok((x64, x86))
 }
 
-/// Registers or removes "Plugcam Camera"; needs administrator rights.
+/// Registers or removes "Recam Camera"; needs administrator rights.
 fn run_regsvr32(unregister: bool) -> Result<(), String> {
     let (x64, x86) = camera_dlls()?;
     let windir = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
@@ -144,7 +144,7 @@ pub fn install_update(zip: &[u8]) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&staging);
     let result = (|| {
         zip::ZipArchive::new(Cursor::new(zip)).and_then(|mut a| a.extract(&staging)).map_err(|e| e.to_string())?;
-        let root = release_root(&staging).ok_or("Plugcam.exe not found in the update")?;
+        let root = release_root(&staging).ok_or("Recam.exe not found in the update")?;
         swap_in(&root, dir)
     })();
     let _ = std::fs::remove_dir_all(&staging);
@@ -158,14 +158,14 @@ pub fn install_update(zip: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// The folder holding `Plugcam.exe`: the archive root or its only subfolder.
+/// The folder holding `Recam.exe`: the archive root or its only subfolder.
 fn release_root(staging: &Path) -> Option<PathBuf> {
-    if staging.join("Plugcam.exe").is_file() {
+    if staging.join("Recam.exe").is_file() {
         return Some(staging.to_path_buf());
     }
     let mut dirs = std::fs::read_dir(staging).ok()?.flatten().filter(|e| e.path().is_dir());
     let only = dirs.next()?.path();
-    (dirs.next().is_none() && only.join("Plugcam.exe").is_file()).then_some(only)
+    (dirs.next().is_none() && only.join("Recam.exe").is_file()).then_some(only)
 }
 
 fn swap_in(from: &Path, to: &Path) -> Result<(), String> {
@@ -175,7 +175,7 @@ fn swap_in(from: &Path, to: &Path) -> Result<(), String> {
     let result = files.iter().try_for_each(|src| {
         let rel = src.strip_prefix(from).unwrap();
         // The exe keeps whatever name the user gave it.
-        let dest = if rel == Path::new("Plugcam.exe") { exe_path().to_path_buf() } else { to.join(rel) };
+        let dest = if rel == Path::new("Recam.exe") { exe_path().to_path_buf() } else { to.join(rel) };
         let backup = if dest.exists() {
             let backup = free_old_name(&dest);
             std::fs::rename(&dest, &backup).map_err(|e| format!("{}: {e}", dest.display()))?;
@@ -200,7 +200,7 @@ fn swap_in(from: &Path, to: &Path) -> Result<(), String> {
     result
 }
 
-/// `name.old`, or `name.1.old`… when an older one is still locked.
+/// `name.old`, or `name.1.old`â€¦ when an older one is still locked.
 fn free_old_name(path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     (0..100)
@@ -240,7 +240,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("plugcam-portable-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("recam-portable-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -272,11 +272,12 @@ mod tests {
     fn finds_the_release_in_a_subfolder() {
         let dir = temp_dir("root");
         assert_eq!(release_root(&dir), None);
-        std::fs::create_dir_all(dir.join("Plugcam")).unwrap();
-        std::fs::write(dir.join("Plugcam/Plugcam.exe"), "").unwrap();
-        assert_eq!(release_root(&dir), Some(dir.join("Plugcam")));
-        std::fs::write(dir.join("Plugcam.exe"), "").unwrap();
+        std::fs::create_dir_all(dir.join("Recam")).unwrap();
+        std::fs::write(dir.join("Recam/Recam.exe"), "").unwrap();
+        assert_eq!(release_root(&dir), Some(dir.join("Recam")));
+        std::fs::write(dir.join("Recam.exe"), "").unwrap();
         assert_eq!(release_root(&dir), Some(dir.clone()));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+

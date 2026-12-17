@@ -1,10 +1,6 @@
-# Copies the binaries the installer ships into src-tauri\resources (they are not in git):
+﻿# Copies the binaries the installer ships into src-tauri\resources (they are not in git):
 #   adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll   from Android platform-tools
-#   plugcam_cam.dll (x64) and x86\plugcam_cam.dll   from vcam\dist (run vcam-build.ps1 first)
-#
-#   .\scripts\stage-resources.ps1                    # platform-tools of the adb on PATH
-#   .\scripts\stage-resources.ps1 -PlatformTools D:\sdk\platform-tools
-#   .\scripts\stage-resources.ps1 -Download          # latest platform-tools from Google (CI)
+#   recam_cam.dll (x64) and x86\recam_cam.dll   from vcam\dist (run vcam-build.ps1 first)
 param(
     [string]$PlatformTools,
     [switch]$Download
@@ -35,10 +31,18 @@ foreach ($f in 'adb.exe', 'AdbWinApi.dll', 'AdbWinUsbApi.dll') {
 Copy-Item "$PlatformTools\NOTICE.txt" "$licenses\platform-tools-NOTICE.txt" -Force
 
 $dist = "$root\vcam\dist\bin"
-if (-not (Test-Path "$dist\x64\plugcam_cam.dll")) { throw "build the camera first: .\scripts\vcam-build.ps1" }
-Copy-Item "$dist\x64\plugcam_cam.dll" $res -Force
-Copy-Item "$dist\Win32\plugcam_cam.dll" "$res\x86" -Force
+if (Test-Path "$dist\x64\recam_cam.dll") {
+    Copy-Item "$dist\x64\recam_cam.dll" $res -Force
+    Copy-Item "$dist\Win32\recam_cam.dll" "$res\x86" -Force
+    Copy-Item "$dist\x64\recam_cam.dll" "$res\recam_cam.dll" -Force
+    Copy-Item "$dist\Win32\recam_cam.dll" "$res\x86\recam_cam.dll" -Force
+} elseif (Test-Path "$dist\x64\plugcam_cam.dll") {
+    Write-Warning "Legacy plugcam_cam.dll found, copying as recam_cam.dll"
+    Copy-Item "$dist\x64\plugcam_cam.dll" "$res\recam_cam.dll" -Force
+    Copy-Item "$dist\Win32\plugcam_cam.dll" "$res\x86\recam_cam.dll" -Force
+} else {
+    throw "build the camera first: .\scripts\vcam-build.ps1 (missing $dist\x64\recam_cam.dll)"
+}
 Copy-Item "$root\vcam\LICENSE" "$licenses\softcam-LICENSE.txt" -Force
-
 $version = (Get-Content "$PlatformTools\source.properties" | Select-String 'Pkg.Revision').ToString()
 Write-Host "staged into $res ($version)"

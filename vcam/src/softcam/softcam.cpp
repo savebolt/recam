@@ -1,4 +1,4 @@
-#include "softcam.h"
+﻿#include "softcam.h"
 
 #include <olectl.h>
 #include <initguid.h>
@@ -8,16 +8,16 @@
 
 
 // Plugcam: own CLSID so it never collides with other Softcam-based cameras
-// {518D4949-2206-4A92-B74A-6CF1C7348605}
+// {A7E3C9D1-4B2F-4A8E-9C1D-3E5F7A8B9C0D}
 DEFINE_GUID(CLSID_DShowSoftcam,
-0x518d4949, 0x2206, 0x4a92, 0xb7, 0x4a, 0x6c, 0xf1, 0xc7, 0x34, 0x86, 0x05);
+0x0xa7e3c9d1, 0x4b2f, 0x4a8e, 0x9c, 0x1d, 0x3e, 0x5f, 0x7a, 0x8b, 0x9c, 0x0d);
 
 
 namespace {
 
 // Setup data
 
-const wchar_t FILTER_NAME[] = L"Plugcam Camera";
+const wchar_t FILTER_NAME[] = L"Recam Camera";
 const GUID &FILTER_CLASSID = CLSID_DShowSoftcam;
 
 const AMOVIESETUP_MEDIATYPE s_pin_types[] =
@@ -182,3 +182,4 @@ extern "C" bool     scIsConnected(scCamera camera)
 {
     return softcam::sender::IsConnected(camera);
 }
+

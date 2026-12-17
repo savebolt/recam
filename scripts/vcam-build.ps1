@@ -1,4 +1,4 @@
-# Builds plugcam_cam.dll (x64 and Win32) into vcam\dist with the newest installed MSVC toolset.
+﻿# Builds recam_cam.dll (x64 and Win32) into vcam\dist with the newest installed MSVC toolset.
 # If the DLL is loaded by some app (browsers enumerate cameras), the old file is renamed to
 # *.old so the new one can take its place.
 $ErrorActionPreference = 'Stop'
@@ -13,7 +13,7 @@ $toolset = (Get-ChildItem "$vs\MSBuild\Microsoft\VC\*\Platforms\x64\PlatformTool
 if (-not $toolset) { throw "no MSVC platform toolset found under $vs" }
 
 foreach ($platform in 'x64', 'Win32') {
-    $dll = "$vcam\dist\bin\$platform\plugcam_cam.dll"
+    $dll = "$vcam\dist\bin\$platform\recam_cam.dll"
     if (Test-Path $dll) {
         try { [IO.File]::Open($dll, 'Open', 'ReadWrite', 'None').Close() }
         catch { Remove-Item "$dll.old" -ErrorAction SilentlyContinue; Move-Item $dll "$dll.old" }
@@ -21,3 +21,4 @@ foreach ($platform in 'x64', 'Win32') {
     & $msbuild "$vcam\softcam.sln" /t:softcam /p:Configuration=Release /p:Platform=$platform /p:PlatformToolset=$toolset /m /v:minimal /nologo
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
+

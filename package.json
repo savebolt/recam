@@ -1,5 +1,5 @@
 {
-  "name": "plugcam",
+  "name": "recam",
   "private": true,
   "version": "0.4.1",
   "type": "module",
@@ -37,3 +37,4 @@
   "license": "Apache-2.0",
   "description": "Your Android phone as a webcam and microphone for Windows and Linux over USB or Wi-Fi"
 }
+

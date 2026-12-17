@@ -1,4 +1,4 @@
-#include "FrameBuffer.h"
+﻿#include "FrameBuffer.h"
 
 #include <windows.h>
 #include <mutex> // lock_guard
@@ -9,11 +9,11 @@
 namespace softcam {
 
 
-const char NamedMutexName[] = "Plugcam Camera/NamedMutex";
-const char SharedMemoryName[] = "Plugcam Camera/SharedMemory";
+const char NamedMutexName[] = "Recam Camera/NamedMutex";
+const char SharedMemoryName[] = "Recam Camera/SharedMemory";
 const char* const FrameEventNames[] = {
-    "Plugcam Camera/FrameEvent0",
-    "Plugcam Camera/FrameEvent1",
+    "Recam Camera/FrameEvent0",
+    "Recam Camera/FrameEvent1",
 };
 const uint8_t ProtocolVersion = 2;
 constexpr uint32_t FEATURE_FRAME_EVENTS = 1u;
@@ -467,3 +467,4 @@ uint32_t FrameBuffer::calcMemorySize(
 
 
 } //namespace softcam
+

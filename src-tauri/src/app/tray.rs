@@ -1,4 +1,4 @@
-//! Tray icon: toggle the camera or microphone, open the window, quit.
+﻿//! Tray icon: toggle the camera or microphone, open the window, quit.
 
 use std::sync::{Arc, Mutex};
 
@@ -25,7 +25,7 @@ impl TrayLabels {
     fn new(snap: &Snapshot, t: &i18n::TrayTexts) -> Self {
         let mut tooltip = match (snap.camera_on, snap.mic_on) {
             (true, true) => format!("{}\n{}", t.tooltip_on, t.status_mic_only),
-            (false, true) => format!("Plugcam — {}", t.status_mic_only),
+            (false, true) => format!("Recam â€” {}", t.status_mic_only),
             (true, false) => t.tooltip_on.into(),
             (false, false) => t.tooltip_off.into(),
         };
@@ -110,3 +110,4 @@ pub fn update(app: &AppHandle, snap: &Snapshot) {
         }
     });
 }
+

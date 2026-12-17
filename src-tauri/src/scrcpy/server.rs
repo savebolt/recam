@@ -1,4 +1,4 @@
-//! Starts one scrcpy-server on the phone and opens the sockets for camera and microphone capture.
+﻿//! Starts one scrcpy-server on the phone and opens the sockets for camera and microphone capture.
 
 use std::collections::VecDeque;
 use std::hash::{BuildHasher, Hasher};
@@ -26,8 +26,8 @@ pub const MIN_SDK: u32 = 31;
 /// What scrcpy-server says on a phone older than `MIN_SDK`.
 pub const OLD_ANDROID_ERROR: &str = "not supported before Android 12";
 
-const DEVICE_SERVER_PATH: &str = "/data/local/tmp/plugcam-server.jar";
-const DEVICE_LIST_PATH: &str = "/data/local/tmp/plugcam-list.jar";
+const DEVICE_SERVER_PATH: &str = "/data/local/tmp/Recam-server.jar";
+const DEVICE_LIST_PATH: &str = "/data/local/tmp/Recam-list.jar";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const AUDIO_HEADER_TIMEOUT: Duration = Duration::from_secs(3);
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -42,7 +42,7 @@ pub enum ServerError {
     Adb(#[from] AdbError),
     #[error("{0}")]
     Io(#[from] io::Error),
-    #[error("scrcpy-server file not found (bundled or PLUGCAM_SERVER)")]
+    #[error("scrcpy-server file not found (bundled or Recam_SERVER)")]
     NotFound,
     #[error("scrcpy-server checksum mismatch: expected {expected}, got {actual}")]
     Checksum { expected: &'static str, actual: String },
@@ -249,7 +249,7 @@ impl ServerLog {
         let mut bad: Vec<&str> = Vec::new();
         for line in lines.iter().map(|l| l.trim()) {
             let is_problem = line.contains("ERROR") || line.contains("Exception") || line.contains("WARN");
-            // "Camera capture failed: frame 0", "…frame 1"… count as one problem.
+            // "Camera capture failed: frame 0", "â€¦frame 1"â€¦ count as one problem.
             let key = |l: &str| l.trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
             if is_problem && bad.len() < 3 && !bad.iter().any(|b| key(b) == key(line)) {
                 bad.push(line);
@@ -298,9 +298,9 @@ impl Drop for Session {
     }
 }
 
-/// Bundled `scrcpy-server` (or `PLUGCAM_SERVER`), checked against the pinned SHA-256.
+/// Bundled `scrcpy-server` (or `Recam_SERVER`), checked against the pinned SHA-256.
 pub fn server_file() -> Result<PathBuf, ServerError> {
-    let path = resources::find("scrcpy-server", "PLUGCAM_SERVER").ok_or(ServerError::NotFound)?;
+    let path = resources::find("scrcpy-server", "Recam_SERVER").ok_or(ServerError::NotFound)?;
     let actual = hex(&Sha256::digest(std::fs::read(&path)?));
     if actual != SERVER_SHA256 {
         return Err(ServerError::Checksum { expected: SERVER_SHA256, actual });
@@ -721,3 +721,5 @@ mod tests {
         server_file().unwrap();
     }
 }
+
+

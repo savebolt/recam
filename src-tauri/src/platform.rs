@@ -1,4 +1,4 @@
-//! Small facts about the PC the app needs: which OS, is the camera DLL registered (Windows), what
+﻿//! Small facts about the PC the app needs: which OS, is the camera DLL registered (Windows), what
 //! a bug report says about the PC, and how to open a folder or a link. The Linux half lives in
 //! `platform_linux.rs`; both export the same helpers.
 
@@ -30,7 +30,7 @@ pub const OS: Os = Os::Linux;
 
 /// Must match `CLSID_DShowSoftcam` in vcam/src/softcam/softcam.cpp.
 #[cfg(windows)]
-pub const VCAM_CLSID: &str = "{518D4949-2206-4A92-B74A-6CF1C7348605}";
+pub const VCAM_CLSID: &str = "{A7E3C9D1-4B2F-4A8E-9C1D-3E5F7A8B9C0D}";
 
 #[cfg(windows)]
 fn reg_string(root: HKEY, key: &str, value: Option<&str>) -> Option<String> {
@@ -47,7 +47,7 @@ fn reg_string(root: HKEY, key: &str, value: Option<&str>) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..chars]))
 }
 
-/// Path of the registered 64-bit "Plugcam Camera" DLL, if it is registered and present.
+/// Path of the registered 64-bit "Recam Camera" DLL, if it is registered and present.
 #[cfg(windows)]
 pub fn vcam_registered_path() -> Option<String> {
     let path = reg_string(HKEY_CLASSES_ROOT, &format!(r"CLSID\{VCAM_CLSID}\InprocServer32"), None)?;
@@ -172,3 +172,4 @@ mod tests {
         assert!(downloads_dir().is_some_and(|d| d.is_dir()));
     }
 }
+

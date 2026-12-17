@@ -1,4 +1,4 @@
-//! The Tauri app: window, tray, commands for the UI.
+﻿//! The Tauri app: window, tray, commands for the UI.
 
 mod controller;
 pub mod i18n;
@@ -112,7 +112,7 @@ pub fn run() {
             let controller = Controller::new(app.handle().clone(), settings_path);
             crate::diag::configure(&log_dir, controller.snapshot().settings.detailed_log);
             log::info!(
-                "Plugcam {} ({}), {}",
+                "Recam {} ({}), {}",
                 env!("CARGO_PKG_VERSION"),
                 if portable { "portable" } else { "installed" },
                 crate::platform::os_name()
@@ -196,7 +196,7 @@ pub fn run() {
             updates::install_update,
         ])
         .build(tauri::generate_context!())
-        .expect("error while running Plugcam")
+        .expect("error while running Recam")
         .run(|_, event| {
             // The last window closing leaves the app in the tray; only `quit` ends it.
             if let RunEvent::ExitRequested { code: None, api, .. } = event {
@@ -383,7 +383,7 @@ fn set_preview_width(c: Ctl, width: u32) {
     c.preview.set_width(width);
 }
 
-/// Windows portable: adds "Plugcam Camera" to Windows (or removes it) after the consent prompt.
+/// Windows portable: adds "Recam Camera" to Windows (or removes it) after the consent prompt.
 /// Linux: sets the virtual camera up (administrator rights asked for).
 #[tauri::command]
 async fn set_camera_registered(c: Ctl<'_>, on: bool) -> Result<(), String> {
@@ -450,7 +450,7 @@ fn open_url(url: String) -> Result<(), String> {
     crate::platform::open(url.as_ref()).map_err(|e| e.to_string())
 }
 
-/// "Save report…": writes the report to Downloads, shows it in the file manager, opens the issue form.
+/// "Save reportâ€¦": writes the report to Downloads, shows it in the file manager, opens the issue form.
 #[tauri::command]
 async fn save_report(c: Ctl<'_>) -> Result<String, String> {
     let c = c.inner().clone();
@@ -462,3 +462,4 @@ async fn save_report(c: Ctl<'_>) -> Result<String, String> {
 fn open_log_folder() -> Result<(), String> {
     report::open_log_folder()
 }
+

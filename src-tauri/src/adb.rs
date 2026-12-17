@@ -1,4 +1,4 @@
-//! Thin wrapper around adb (adb.exe on Windows): device list, push, tunnels, shell commands and the Wi-Fi
+﻿//! Thin wrapper around adb (adb.exe on Windows): device list, push, tunnels, shell commands and the Wi-Fi
 //! side (pairing, connecting, mDNS discovery).
 
 use std::io::{self, Read, Write};
@@ -29,7 +29,7 @@ const TRACK_RETRY: &[Duration] = &[
 
 #[derive(Debug, thiserror::Error)]
 pub enum AdbError {
-    #[error("{} not found (bundled, PLUGCAM_ADB or PATH)", resources::ADB_EXE)]
+    #[error("{} not found (bundled, RECAM_ADB or PATH)", resources::ADB_EXE)]
     NotFound,
     #[error("cannot run adb: {0}")]
     Io(#[from] io::Error),
@@ -53,7 +53,7 @@ pub struct Adb {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
     pub serial: String,
-    /// `device` when ready; also `unauthorized`, `offline`, `no permissions`…
+    /// `device` when ready; also `unauthorized`, `offline`, `no permissions`â€¦
     pub state: String,
     pub model: Option<String>,
     /// ADB's per-connection `transport_id` from `adb devices -l`; changes whenever a transport
@@ -72,16 +72,16 @@ impl Device {
         self.state.starts_with("no permissions")
     }
 
-    /// Wi-Fi devices are `ip:port` or mDNS `adb-…._adb-tls-connect._tcp`.
+    /// Wi-Fi devices are `ip:port` or mDNS `adb-â€¦._adb-tls-connect._tcp`.
     pub fn is_wifi(&self) -> bool {
         self.serial.contains(':') || self.serial.contains("._adb-tls-connect.")
     }
 }
 
 impl Adb {
-    /// Bundled adb next to the app first, then `PLUGCAM_ADB`, then whatever is on PATH.
+    /// Bundled adb next to the app first, then `RECAM_ADB`, then whatever is on PATH.
     pub fn locate() -> Result<Self, AdbError> {
-        if let Some(exe) = resources::find(resources::ADB_EXE, "PLUGCAM_ADB") {
+        if let Some(exe) = resources::find(resources::ADB_EXE, "RECAM_ADB") {
             return Ok(Self { exe });
         }
         let on_path = platform::no_window(Command::new("adb").arg("version"))
@@ -568,12 +568,12 @@ pub fn parse_mdns_services(output: &str) -> Vec<MdnsService> {
         .collect()
 }
 
-/// `inet 192.168.1.20/24 brd …` → `192.168.1.20`.
+/// `inet 192.168.1.20/24 brd â€¦` â†’ `192.168.1.20`.
 fn parse_inet(output: &str) -> Option<String> {
     output.split_whitespace().skip_while(|w| *w != "inet").nth(1).and_then(|a| a.split('/').next()).map(str::to_string)
 }
 
-/// `192.168.1.0/24 dev wlan0 proto kernel scope link src 192.168.1.20` → `192.168.1.20`.
+/// `192.168.1.0/24 dev wlan0 proto kernel scope link src 192.168.1.20` â†’ `192.168.1.20`.
 fn parse_route_src(output: &str) -> Option<String> {
     let line = output.lines().find(|l| l.contains("wlan"))?;
     line.split_whitespace().skip_while(|w| *w != "src").nth(1).map(str::to_string)
@@ -637,7 +637,7 @@ fn parse_device_line(line: &str) -> Option<Device> {
     Some(Device { serial, state: state.join(" "), model, transport_id })
 }
 
-/// `usb:1-1`, `product:x`, `transport_id:7`…
+/// `usb:1-1`, `product:x`, `transport_id:7`â€¦
 fn is_property(word: &str) -> bool {
     word.split_once(':').is_some_and(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
 }
@@ -944,7 +944,7 @@ mod tests {
     fn mdns_list() {
         let out = "List of discovered mdns services\n\
             adb-834ee2d7-Xy1AbC\t_adb-tls-connect._tcp\t192.168.1.20:37899\n\
-            plugcam-k3j9\t_adb-tls-pairing._tcp.\t192.168.1.20:41234\n\
+            recam-k3j9\t_adb-tls-pairing._tcp.\t192.168.1.20:41234\n\
             adb-834ee2d7-Xy1AbC (2)\t_adb-tls-connect._tcp\t192.168.1.21:5555\n\
             something\t_other._tcp\t1.2.3.4:1\n";
         let s = parse_mdns_services(out);
@@ -954,7 +954,7 @@ mod tests {
             MdnsService { name: "adb-834ee2d7-Xy1AbC".into(), kind: MdnsKind::Connect, address: "192.168.1.20:37899".into() }
         );
         assert_eq!(s[1].kind, MdnsKind::Pairing);
-        assert_eq!(s[1].name, "plugcam-k3j9");
+        assert_eq!(s[1].name, "recam-k3j9");
         assert_eq!(s[1].ip(), "192.168.1.20");
         assert_eq!(s[2].name, "adb-834ee2d7-Xy1AbC (2)");
         assert!(parse_mdns_services("List of discovered mdns services\n").is_empty());
@@ -987,3 +987,4 @@ mod tests {
         assert!(parse_devices("List of devices attached\n\n").is_empty());
     }
 }
+

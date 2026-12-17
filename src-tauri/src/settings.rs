@@ -1,4 +1,4 @@
-//! User settings, stored as JSON in the app's config folder. Missing or unknown fields fall
+﻿//! User settings, stored as JSON in the app's config folder. Missing or unknown fields fall
 //! back to defaults, so older and newer files both load.
 
 use std::collections::BTreeMap;
@@ -511,15 +511,15 @@ pub fn follow_crop(old: &Settings, new: &mut Settings, explicit_crop: bool, pict
     }
 }
 
-/// `%APPDATA%\Plugcam\settings.json` on Windows, `$XDG_CONFIG_HOME/plugcam/settings.json`
-/// (`~/.config/plugcam/...`) on Linux, unless the app passes its own folder.
+/// `%APPDATA%\Recam\settings.json` on Windows, `$XDG_CONFIG_HOME/Recam/settings.json`
+/// (`~/.config/Recam/...`) on Linux, unless the app passes its own folder.
 pub fn default_path() -> PathBuf {
     #[cfg(windows)]
     {
         let base = std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        base.join("Plugcam").join("settings.json")
+        base.join("Recam").join("settings.json")
     }
     #[cfg(not(windows))]
     linux_path(
@@ -542,7 +542,7 @@ fn linux_path(
                 .map(|h| PathBuf::from(h).join(".config"))
         })
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("plugcam").join("settings.json")
+    base.join("Recam").join("settings.json")
 }
 
 #[cfg(test)]
@@ -636,29 +636,29 @@ mod tests {
         let os = |s: &str| Some(OsString::from(s));
         assert_eq!(
             linux_path(os("/cfg"), os("/home/ann")),
-            PathBuf::from("/cfg/plugcam/settings.json")
+            PathBuf::from("/cfg/Recam/settings.json")
         );
         assert_eq!(
             linux_path(None, os("/home/ann")),
-            PathBuf::from("/home/ann/.config/plugcam/settings.json")
+            PathBuf::from("/home/ann/.config/Recam/settings.json")
         );
         assert_eq!(
             linux_path(os(""), os("/home/ann")),
-            PathBuf::from("/home/ann/.config/plugcam/settings.json")
+            PathBuf::from("/home/ann/.config/Recam/settings.json")
         );
         assert_eq!(
             linux_path(os("cfg"), os("/home/ann")),
-            PathBuf::from("/home/ann/.config/plugcam/settings.json")
+            PathBuf::from("/home/ann/.config/Recam/settings.json")
         );
         assert_eq!(
             linux_path(None, None),
-            PathBuf::from("./plugcam/settings.json")
+            PathBuf::from("./Recam/settings.json")
         );
     }
 
     #[test]
     fn roundtrip_and_partial_files() {
-        let dir = std::env::temp_dir().join(format!("plugcam-settings-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("Recam-settings-{}", std::process::id()));
         let path = dir.join("settings.json");
         let crop = crate::frame::Crop::percent(12.25, 0.0, 5.0, 30.0);
         let mut s = Settings {
@@ -853,7 +853,7 @@ mod tests {
             assert_eq!(
                 new.crop.in_source(rotation, mirror),
                 crop,
-                "{rotation}° mirror={mirror}"
+                "{rotation}Â° mirror={mirror}"
             );
         }
 
@@ -1020,3 +1020,4 @@ mod tests {
         assert!(!serde_json::to_string(&s).unwrap().contains("quality"));
     }
 }
+

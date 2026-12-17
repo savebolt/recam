@@ -1,4 +1,4 @@
-//! App state behind the window and the tray: settings, phones, the running pipeline.
+﻿//! App state behind the window and the tray: settings, phones, the running pipeline.
 //!
 //! Locking rule: never stop a pipeline while holding `state`. The pipeline thread reports
 //! through a channel that the status thread applies, so it never waits on `state` itself.
@@ -41,8 +41,8 @@ const QR_WAIT: Duration = Duration::from_secs(180);
 const PAIRED_CONNECT_WAIT: Duration = Duration::from_secs(15);
 /// `adb pair` per address tried; the key exchange can take a few seconds on a slow network.
 const PAIR_TIMEOUT: Duration = Duration::from_secs(10);
-/// Our QR codes announce themselves as `plugcam-…` while pairing; phones as `adb-…`.
-const QR_NAME_PREFIX: &str = "plugcam-";
+/// Our QR codes announce themselves as `Recam-â€¦` while pairing; phones as `adb-â€¦`.
+const QR_NAME_PREFIX: &str = "Recam-";
 const ADB_MISSING: &str = "adb.exe not found";
 
 /// Keep the prefix that the window matches when adb is missing.
@@ -157,7 +157,7 @@ pub struct DeviceView {
     pub wifi: bool,
     /// Reached over Tailscale (a `100.64.0.0/10` address or a `*.ts.net` name).
     pub tailscale: bool,
-    /// `device`, `unauthorized`, `offline`…
+    /// `device`, `unauthorized`, `offline`â€¦
     pub state: String,
     /// The phone's Android version when it is too old for camera capture (before 12).
     pub old_android: Option<String>,
@@ -795,7 +795,7 @@ impl Controller {
         let name = device
             .map(|d| d.name.as_str())
             .or(id.as_deref())
-            .unwrap_or("Plugcam Microphone")
+            .unwrap_or("Recam Microphone")
             .to_string();
         let reusable = st.vmic.as_ref().is_some_and(|mic| {
             id.as_deref().is_none_or(|id| mic.device().id == id) && mic.lost().is_none()
@@ -1268,7 +1268,7 @@ impl Controller {
         }
     }
 
-    /// Windows, portable only: adds "Plugcam Camera" to Windows or removes it, after Windows'
+    /// Windows, portable only: adds "Recam Camera" to Windows or removes it, after Windows'
     /// consent prompt; the camera is turned off before removing. Linux: sets the virtual camera
     /// up (loads v4l2loopback, asking for administrator rights); removing is not offered.
     pub fn set_camera_registered(&self, on: bool) -> Result<(), String> {
@@ -1578,7 +1578,7 @@ impl Controller {
         self.kick_device_watch();
     }
 
-    /// A new QR code for pairing; the phone scans it under Wireless debugging → "Pair device
+    /// A new QR code for pairing; the phone scans it under Wireless debugging â†’ "Pair device
     /// with QR code". Returns it as SVG.
     pub fn wifi_qr_start(&self) -> String {
         let pairing = QrPairing::new();
@@ -1630,7 +1630,7 @@ impl Controller {
         }
     }
 
-    /// Pairs with the six-digit code the phone shows under Wireless debugging → "Pair device with
+    /// Pairs with the six-digit code the phone shows under Wireless debugging â†’ "Pair device with
     /// pairing code". Without an address the phone is looked up on the network.
     pub fn wifi_pair_code(&self, code: &str, address: Option<&str>) -> Result<String, String> {
         let adb = self.adb()?;
@@ -2654,7 +2654,7 @@ fn invalidate_stale_plain_before_forget(
 
 /// Applies "Forget" for a remembered Wi-Fi phone `id`. Returns `(serials_to_disconnect, stop_stream)`.
 /// When `id` is an unverified plain-TCP record (`ip:5555`), only the saved record (and pick, if
-/// it pointed to it) is removed — a different handset that may now occupy that IP is neither
+/// it pointed to it) is removed â€” a different handset that may now occupy that IP is neither
 /// disconnected, marked forgotten, nor interrupted. A repeated Forget once a plain-TCP record is
 /// already gone is a no-op so it cannot disconnect a replacement handset at that IP.
 fn apply_wifi_forget(st: &mut State, forgotten: &mut Forgotten, id: &str) -> (Vec<String>, bool) {
@@ -2802,7 +2802,7 @@ fn clear_forgotten_pick(settings: &mut Settings, serials: &HashSet<String>) -> b
     }
 }
 
-/// Whether forgetting a Wi-Fi phone should stop capture: true if capture is requested and Plugcam
+/// Whether forgetting a Wi-Fi phone should stop capture: true if capture is requested and Recam
 /// either picked that phone, is currently using it, or was waiting for it after its reconnect
 /// attempts expired (including mDNS duplicate-name suffixes like ` (2)`).
 fn should_stop_on_forget(
@@ -2879,9 +2879,9 @@ fn phone_key(d: &Device, wifi_ids: &HashMap<String, String>) -> String {
     wifi_id(d, wifi_ids).unwrap_or_else(|| d.serial.clone())
 }
 
-/// Whether `d` is the same physical phone as `phone` on the other transport (USB ↔ Wi-Fi):
-/// - A Wi-Fi pick (`adb-<usb>-…` or a `WifiPhone` saved with `usb_serial`) matches that USB serial.
-/// - A USB pick matches a Wi-Fi device only via its mDNS name (`adb-<usb>-…`), never by a bare
+/// Whether `d` is the same physical phone as `phone` on the other transport (USB â†” Wi-Fi):
+/// - A Wi-Fi pick (`adb-<usb>-â€¦` or a `WifiPhone` saved with `usb_serial`) matches that USB serial.
+/// - A USB pick matches a Wi-Fi device only via its mDNS name (`adb-<usb>-â€¦`), never by a bare
 ///   IP address, which DHCP can later hand to a different handset.
 fn same_physical_phone(
     d: &Device,
@@ -2908,7 +2908,7 @@ fn same_physical_phone(
 const PLAIN_SWITCH_GRACE: Duration = Duration::from_secs(5);
 
 /// Finds the device a `settings.phone` value refers to: first an exact match on the picked
-/// transport, then the same physical phone on the other transport (USB ↔ Wi-Fi).
+/// transport, then the same physical phone on the other transport (USB â†” Wi-Fi).
 /// - For a plain-TCP (`ip:5555`) pick, an exact match requires live hardware-serial verification
 ///   (`plain_verified`); otherwise only the phone's verified USB serial is matched.
 /// - During the short `PLAIN_SWITCH_GRACE` after "From cable to Wi-Fi", USB fallback is paused
@@ -3211,7 +3211,7 @@ fn with_ip(address: &str, ip: &str) -> Option<String> {
 }
 
 /// The phone on the cable that is the one paired over Wi-Fi: the one named in its mDNS name
-/// (`adb-<serial>-…`), or without a name, the only phone on the cable.
+/// (`adb-<serial>-â€¦`), or without a name, the only phone on the cable.
 fn usb_phone_for<'a>(mdns_name: Option<&str>, usb: &[&'a str]) -> Option<&'a str> {
     match mdns_name {
         Some(name) => {
@@ -3224,7 +3224,7 @@ fn usb_phone_for<'a>(mdns_name: Option<&str>, usb: &[&'a str]) -> Option<&'a str
     }
 }
 
-/// `OnePlus  PHK110` → `OnePlus PHK110`; drops the model when the marketing name has it.
+/// `OnePlus  PHK110` â†’ `OnePlus PHK110`; drops the model when the marketing name has it.
 fn pretty_name(raw: &str) -> String {
     let mut words: Vec<&str> = Vec::new();
     for w in raw.split_whitespace() {
@@ -3261,7 +3261,7 @@ mod tests {
             (CableKind::Voicemeeter, "voicemeeter"),
             (CableKind::SteamStreaming, "steamStreaming"),
             (CableKind::Other, "other"),
-            (CableKind::Plugcam, "plugcam"),
+            (CableKind::Recam, "Recam"),
         ] {
             assert_wire(value, json!(name));
         }
@@ -5151,3 +5151,4 @@ mod tests {
         );
     }
 }
+

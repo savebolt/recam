@@ -1,4 +1,4 @@
-//! Updates from GitHub Releases: a check at start and once a day (unless turned off), and an
+﻿//! Updates from GitHub Releases: a check at start and once a day (unless turned off), and an
 //! install when the user asks. Each release publishes identical signed manifests per platform
 //! (`latest-windows.json`, `latest-windows-portable.json`, `latest-linux.json`) alongside
 //! `latest.json` (used as fallback and by older builds). Every file listed in the manifest is
@@ -24,7 +24,7 @@ use crate::portable;
 
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(10);
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
-const MANIFEST_BASE_URL: &str = "https://github.com/Qwinty/plugcam/releases/latest/download";
+const MANIFEST_BASE_URL: &str = "https://github.com/Qwinty/Recam/releases/latest/download";
 const LEGACY_MANIFEST: &str = "latest.json";
 /// Manifest entries: the installer for installed copies, the zip for portable ones.
 const TARGET_INSTALLER: &str = "windows-x86_64";
@@ -128,8 +128,8 @@ fn updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
     let target = if is_portable { TARGET_PORTABLE } else { TARGET_INSTALLER };
     #[cfg(target_os = "linux")]
     let target = TARGET_INSTALLER;
-    let env_url = std::env::var("PLUGCAM_UPDATE_URL").ok();
-    // PLUGCAM_UPDATE_URL allows testing against a local server; files must still carry our signature.
+    let env_url = std::env::var("Recam_UPDATE_URL").ok();
+    // Recam_UPDATE_URL allows testing against a local server; files must still carry our signature.
     let endpoints = resolve_endpoints(env_url.as_deref(), is_portable)?;
     let builder = app
         .updater_builder()
@@ -311,29 +311,29 @@ mod tests {
     fn default_endpoints_use_platform_manifest_with_legacy_fallback() {
         let installed = resolve_endpoints(None, false).unwrap();
         let expected_installed = if cfg!(target_os = "linux") {
-            "https://github.com/Qwinty/plugcam/releases/latest/download/latest-linux.json"
+            "https://github.com/Qwinty/Recam/releases/latest/download/latest-linux.json"
         } else {
-            "https://github.com/Qwinty/plugcam/releases/latest/download/latest-windows.json"
+            "https://github.com/Qwinty/Recam/releases/latest/download/latest-windows.json"
         };
         assert_eq!(
             installed.iter().map(tauri::Url::as_str).collect::<Vec<_>>(),
             vec![
                 expected_installed,
-                "https://github.com/Qwinty/plugcam/releases/latest/download/latest.json",
+                "https://github.com/Qwinty/Recam/releases/latest/download/latest.json",
             ]
         );
 
         let portable = resolve_endpoints(None, true).unwrap();
         let expected_portable = if cfg!(target_os = "linux") {
-            "https://github.com/Qwinty/plugcam/releases/latest/download/latest-linux.json"
+            "https://github.com/Qwinty/Recam/releases/latest/download/latest-linux.json"
         } else {
-            "https://github.com/Qwinty/plugcam/releases/latest/download/latest-windows-portable.json"
+            "https://github.com/Qwinty/Recam/releases/latest/download/latest-windows-portable.json"
         };
         assert_eq!(
             portable.iter().map(tauri::Url::as_str).collect::<Vec<_>>(),
             vec![
                 expected_portable,
-                "https://github.com/Qwinty/plugcam/releases/latest/download/latest.json",
+                "https://github.com/Qwinty/Recam/releases/latest/download/latest.json",
             ]
         );
     }
@@ -351,3 +351,4 @@ mod tests {
         assert!(invalid[1].as_str().ends_with("/latest.json"));
     }
 }
+

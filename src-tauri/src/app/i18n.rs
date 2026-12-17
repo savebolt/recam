@@ -1,4 +1,4 @@
-//! Which language the app speaks, and the few strings the backend shows itself (tray menu).
+﻿//! Which language the app speaks, and the few strings the backend shows itself (tray menu).
 //! The window's strings live in app/src/lib/locales.
 
 /// Same codes as `LANGUAGES` in app/src/lib/i18n.ts.
@@ -36,68 +36,68 @@ pub struct TrayTexts {
 pub fn tray(language: &str) -> TrayTexts {
     let [on, off, open, quit, tooltip_on, tooltip_off, mic_on, mic_off, status_mic_only] = match language {
         "ru" => [
-            "Включить камеру", "Выключить камеру", "Открыть Plugcam", "Выход",
-            "Plugcam — камера включена", "Plugcam — камера выключена",
-            "Включить микрофон", "Выключить микрофон", "Микрофон включён",
+            "Ð’ÐºÐ»ÑŽÑ‡Ð¸Ñ‚ÑŒ ÐºÐ°Ð¼ÐµÑ€Ñƒ", "Ð’Ñ‹ÐºÐ»ÑŽÑ‡Ð¸Ñ‚ÑŒ ÐºÐ°Ð¼ÐµÑ€Ñƒ", "ÐžÑ‚ÐºÑ€Ñ‹Ñ‚ÑŒ Recam", "Ð’Ñ‹Ñ…Ð¾Ð´",
+            "Recam â€” ÐºÐ°Ð¼ÐµÑ€Ð° Ð²ÐºÐ»ÑŽÑ‡ÐµÐ½Ð°", "Recam â€” ÐºÐ°Ð¼ÐµÑ€Ð° Ð²Ñ‹ÐºÐ»ÑŽÑ‡ÐµÐ½Ð°",
+            "Ð’ÐºÐ»ÑŽÑ‡Ð¸Ñ‚ÑŒ Ð¼Ð¸ÐºÑ€Ð¾Ñ„Ð¾Ð½", "Ð’Ñ‹ÐºÐ»ÑŽÑ‡Ð¸Ñ‚ÑŒ Ð¼Ð¸ÐºÑ€Ð¾Ñ„Ð¾Ð½", "ÐœÐ¸ÐºÑ€Ð¾Ñ„Ð¾Ð½ Ð²ÐºÐ»ÑŽÑ‡Ñ‘Ð½",
         ],
         "uk" => [
-            "Увімкнути камеру", "Вимкнути камеру", "Відкрити Plugcam", "Вихід",
-            "Plugcam — камеру увімкнено", "Plugcam — камеру вимкнено",
-            "Увімкнути мікрофон", "Вимкнути мікрофон", "Мікрофон увімкнено",
+            "Ð£Ð²Ñ–Ð¼ÐºÐ½ÑƒÑ‚Ð¸ ÐºÐ°Ð¼ÐµÑ€Ñƒ", "Ð’Ð¸Ð¼ÐºÐ½ÑƒÑ‚Ð¸ ÐºÐ°Ð¼ÐµÑ€Ñƒ", "Ð’Ñ–Ð´ÐºÑ€Ð¸Ñ‚Ð¸ Recam", "Ð’Ð¸Ñ…Ñ–Ð´",
+            "Recam â€” ÐºÐ°Ð¼ÐµÑ€Ñƒ ÑƒÐ²Ñ–Ð¼ÐºÐ½ÐµÐ½Ð¾", "Recam â€” ÐºÐ°Ð¼ÐµÑ€Ñƒ Ð²Ð¸Ð¼ÐºÐ½ÐµÐ½Ð¾",
+            "Ð£Ð²Ñ–Ð¼ÐºÐ½ÑƒÑ‚Ð¸ Ð¼Ñ–ÐºÑ€Ð¾Ñ„Ð¾Ð½", "Ð’Ð¸Ð¼ÐºÐ½ÑƒÑ‚Ð¸ Ð¼Ñ–ÐºÑ€Ð¾Ñ„Ð¾Ð½", "ÐœÑ–ÐºÑ€Ð¾Ñ„Ð¾Ð½ ÑƒÐ²Ñ–Ð¼ÐºÐ½ÐµÐ½Ð¾",
         ],
         "de" => [
-            "Kamera einschalten", "Kamera ausschalten", "Plugcam öffnen", "Beenden",
-            "Plugcam – Kamera an", "Plugcam – Kamera aus",
+            "Kamera einschalten", "Kamera ausschalten", "Recam Ã¶ffnen", "Beenden",
+            "Recam â€“ Kamera an", "Recam â€“ Kamera aus",
             "Mikrofon einschalten", "Mikrofon ausschalten", "Mikrofon an",
         ],
         "fr" => [
-            "Allumer la caméra", "Éteindre la caméra", "Ouvrir Plugcam", "Quitter",
-            "Plugcam — caméra allumée", "Plugcam — caméra éteinte",
-            "Activer le micro", "Désactiver le micro", "Micro activé",
+            "Allumer la camÃ©ra", "Ã‰teindre la camÃ©ra", "Ouvrir Recam", "Quitter",
+            "Recam â€” camÃ©ra allumÃ©e", "Recam â€” camÃ©ra Ã©teinte",
+            "Activer le micro", "DÃ©sactiver le micro", "Micro activÃ©",
         ],
         "es" => [
-            "Encender cámara", "Apagar cámara", "Abrir Plugcam", "Salir",
-            "Plugcam: cámara encendida", "Plugcam: cámara apagada",
-            "Activar micrófono", "Desactivar micrófono", "Micrófono activado",
+            "Encender cÃ¡mara", "Apagar cÃ¡mara", "Abrir Recam", "Salir",
+            "Recam: cÃ¡mara encendida", "Recam: cÃ¡mara apagada",
+            "Activar micrÃ³fono", "Desactivar micrÃ³fono", "MicrÃ³fono activado",
         ],
         "pt-BR" => [
-            "Ligar câmera", "Desligar câmera", "Abrir o Plugcam", "Sair",
-            "Plugcam — câmera ligada", "Plugcam — câmera desligada",
+            "Ligar cÃ¢mera", "Desligar cÃ¢mera", "Abrir o Recam", "Sair",
+            "Recam â€” cÃ¢mera ligada", "Recam â€” cÃ¢mera desligada",
             "Ligar microfone", "Desligar microfone", "Microfone ligado",
         ],
         "it" => [
-            "Accendi fotocamera", "Spegni fotocamera", "Apri Plugcam", "Esci",
-            "Plugcam — fotocamera accesa", "Plugcam — fotocamera spenta",
+            "Accendi fotocamera", "Spegni fotocamera", "Apri Recam", "Esci",
+            "Recam â€” fotocamera accesa", "Recam â€” fotocamera spenta",
             "Attiva microfono", "Disattiva microfono", "Microfono attivo",
         ],
         "pl" => [
-            "Włącz kamerę", "Wyłącz kamerę", "Otwórz Plugcam", "Zakończ",
-            "Plugcam — kamera włączona", "Plugcam — kamera wyłączona",
-            "Włącz mikrofon", "Wyłącz mikrofon", "Mikrofon włączony",
+            "WÅ‚Ä…cz kamerÄ™", "WyÅ‚Ä…cz kamerÄ™", "OtwÃ³rz Recam", "ZakoÅ„cz",
+            "Recam â€” kamera wÅ‚Ä…czona", "Recam â€” kamera wyÅ‚Ä…czona",
+            "WÅ‚Ä…cz mikrofon", "WyÅ‚Ä…cz mikrofon", "Mikrofon wÅ‚Ä…czony",
         ],
         "tr" => [
-            "Kamerayı aç", "Kamerayı kapat", "Plugcam’i aç", "Çıkış",
-            "Plugcam — kamera açık", "Plugcam — kamera kapalı",
-            "Mikrofonu aç", "Mikrofonu kapat", "Mikrofon açık",
+            "KamerayÄ± aÃ§", "KamerayÄ± kapat", "Recamâ€™i aÃ§", "Ã‡Ä±kÄ±ÅŸ",
+            "Recam â€” kamera aÃ§Ä±k", "Recam â€” kamera kapalÄ±",
+            "Mikrofonu aÃ§", "Mikrofonu kapat", "Mikrofon aÃ§Ä±k",
         ],
         "zh-CN" => [
-            "打开摄像头", "关闭摄像头", "打开 Plugcam", "退出",
-            "Plugcam — 摄像头已打开", "Plugcam — 摄像头已关闭",
-            "打开麦克风", "关闭麦克风", "麦克风已打开",
+            "æ‰“å¼€æ‘„åƒå¤´", "å…³é—­æ‘„åƒå¤´", "æ‰“å¼€ Recam", "é€€å‡º",
+            "Recam â€” æ‘„åƒå¤´å·²æ‰“å¼€", "Recam â€” æ‘„åƒå¤´å·²å…³é—­",
+            "æ‰“å¼€éº¦å…‹é£Ž", "å…³é—­éº¦å…‹é£Ž", "éº¦å…‹é£Žå·²æ‰“å¼€",
         ],
         "ja" => [
-            "カメラをオン", "カメラをオフ", "Plugcam を開く", "終了",
-            "Plugcam — カメラ オン", "Plugcam — カメラ オフ",
-            "マイクをオン", "マイクをオフ", "マイク オン",
+            "ã‚«ãƒ¡ãƒ©ã‚’ã‚ªãƒ³", "ã‚«ãƒ¡ãƒ©ã‚’ã‚ªãƒ•", "Recam ã‚’é–‹ã", "çµ‚äº†",
+            "Recam â€” ã‚«ãƒ¡ãƒ© ã‚ªãƒ³", "Recam â€” ã‚«ãƒ¡ãƒ© ã‚ªãƒ•",
+            "ãƒžã‚¤ã‚¯ã‚’ã‚ªãƒ³", "ãƒžã‚¤ã‚¯ã‚’ã‚ªãƒ•", "ãƒžã‚¤ã‚¯ ã‚ªãƒ³",
         ],
         "ko" => [
-            "카메라 켜기", "카메라 끄기", "Plugcam 열기", "종료",
-            "Plugcam — 카메라 켜짐", "Plugcam — 카메라 꺼짐",
-            "마이크 켜기", "마이크 끄기", "마이크 켜짐",
+            "ì¹´ë©”ë¼ ì¼œê¸°", "ì¹´ë©”ë¼ ë„ê¸°", "Recam ì—´ê¸°", "ì¢…ë£Œ",
+            "Recam â€” ì¹´ë©”ë¼ ì¼œì§", "Recam â€” ì¹´ë©”ë¼ êº¼ì§",
+            "ë§ˆì´í¬ ì¼œê¸°", "ë§ˆì´í¬ ë„ê¸°", "ë§ˆì´í¬ ì¼œì§",
         ],
         _ => [
-            "Turn camera on", "Turn camera off", "Open Plugcam", "Quit",
-            "Plugcam — camera on", "Plugcam — camera off",
+            "Turn camera on", "Turn camera off", "Open Recam", "Quit",
+            "Recam â€” camera on", "Recam â€” camera off",
             "Turn microphone on", "Turn microphone off", "Microphone on",
         ],
     };
@@ -135,3 +135,4 @@ mod tests {
         }
     }
 }
+

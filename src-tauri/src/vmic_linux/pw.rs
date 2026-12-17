@@ -1,4 +1,4 @@
-//! PipeWire stream ABI from pipewire/stream.h and spa/buffer/buffer.h.
+﻿//! PipeWire stream ABI from pipewire/stream.h and spa/buffer/buffer.h.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io;
@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use crate::audio::{AudioBus, RATE};
 
-const NAME: &CStr = c"Plugcam Microphone";
+const NAME: &CStr = c"Recam Microphone";
 const PROPERTIES: &CStr = c"media.type=Audio media.category=Capture media.role=Communication \
-    media.class=Audio/Source node.name=plugcam_mic node.description=\"Plugcam Microphone\" \
+    media.class=Audio/Source node.name=Recam_mic node.description=\"Recam Microphone\" \
     audio.channels=1 audio.rate=48000 priority.session=100";
 const DIRECTION_OUTPUT: c_int = 1;
 const ANY_ID: u32 = u32::MAX;
@@ -283,7 +283,7 @@ impl Source {
     pub(super) fn open(bus: Arc<AudioBus>) -> Result<Self, String> {
         let api = API.get_or_init(Api::load).as_ref().map_err(Clone::clone)?;
         // SAFETY: the loop name is static, and no extra properties are required.
-        let event_loop = unsafe { (api.loop_new)(c"plugcam-mic".as_ptr(), ptr::null()) };
+        let event_loop = unsafe { (api.loop_new)(c"Recam-mic".as_ptr(), ptr::null()) };
         let event_loop =
             NonNull::new(event_loop).ok_or_else(|| format!("create thread loop: {}", io::Error::last_os_error()))?;
         let mut source = Self {
@@ -563,7 +563,7 @@ mod tests {
         let bus = AudioBus::new(MeterSlot::new());
         let mic = VirtualMic::open(None, bus.clone()).unwrap();
         assert_eq!(mic.backend(), Backend::PipeWire);
-        let props = source_properties().expect("PipeWire registry is missing plugcam_mic");
+        let props = source_properties().expect("PipeWire registry is missing Recam_mic");
         assert_eq!(props["media.class"], "Audio/Source");
         assert_eq!(props["node.description"], DEVICE_NAME);
         assert_eq!(props["priority.session"], 100);
@@ -572,7 +572,7 @@ mod tests {
             &[
                 "pw-cat",
                 "--record",
-                "--target=plugcam_mic",
+                "--target=Recam_mic",
                 "--format=f32",
                 "--rate=48000",
                 "--channels=1",
@@ -595,3 +595,4 @@ mod tests {
         })
     }
 }
+

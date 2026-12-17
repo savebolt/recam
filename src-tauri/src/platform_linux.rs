@@ -1,4 +1,4 @@
-//! The Linux half of `platform`: what to say about the PC, the Downloads folder, graphics
+﻿//! The Linux half of `platform`: what to say about the PC, the Downloads folder, graphics
 //! adapters from sysfs, and opening folders and links with `xdg-open`.
 
 use std::ffi::OsStr;
@@ -42,7 +42,7 @@ fn parse_os_release(text: &str) -> Option<String> {
     })
 }
 
-/// `"text"` or `'text'` → `text`.
+/// `"text"` or `'text'` â†’ `text`.
 fn unquote(value: &str) -> &str {
     let value = value.trim();
     for q in ['"', '\''] {
@@ -203,7 +203,7 @@ mod tests {
         let home = Path::new("/home/ann");
         let text = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n";
         assert_eq!(parse_user_dirs(text, home), Some(PathBuf::from("/home/ann/Downloads")));
-        assert_eq!(parse_user_dirs("XDG_DOWNLOAD_DIR=\"${HOME}/Загрузки\"\n", home), Some(PathBuf::from("/home/ann/Загрузки")));
+        assert_eq!(parse_user_dirs("XDG_DOWNLOAD_DIR=\"${HOME}/Ð—Ð°Ð³Ñ€ÑƒÐ·ÐºÐ¸\"\n", home), Some(PathBuf::from("/home/ann/Ð—Ð°Ð³Ñ€ÑƒÐ·ÐºÐ¸")));
         assert_eq!(parse_user_dirs("XDG_DOWNLOAD_DIR=\"/data/dl\"\n", home), Some(PathBuf::from("/data/dl")));
         assert_eq!(parse_user_dirs("XDG_DOWNLOAD_DIR=\"$HOME/\"\n", home), Some(PathBuf::from("/home/ann")));
         // Not a path we can use.
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn downloads_dir_falls_back_to_home() {
-        let root = std::env::temp_dir().join(format!("plugcam-platform-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("recam-platform-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let home = root.join("home");
         let config = root.join("config");
@@ -260,3 +260,4 @@ mod tests {
         assert_eq!(no_window(&mut cmd).get_program(), "true");
     }
 }
+

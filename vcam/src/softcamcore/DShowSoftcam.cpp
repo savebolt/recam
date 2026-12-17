@@ -1,4 +1,4 @@
-#include "DShowSoftcam.h"
+﻿#include "DShowSoftcam.h"
 
 #include <cstring>
 #include <string>
@@ -176,10 +176,10 @@ Softcam::Softcam(LPUNKNOWN lpunk, const GUID& clsid, HRESULT *phr) :
 {
 }
 
-// Plugcam: peek the format without keeping the shared memory handle open while idle,
+// Recam: peek the format without keeping the shared memory handle open while idle,
 // so a stopped/paused filter never blocks resizing or recreating the camera.
 Softcam::Softcam(LPUNKNOWN lpunk, const GUID& clsid, HRESULT *phr, FormatInfo fmt) :
-    CSource(NAME("Plugcam Camera"), lpunk, clsid),
+    CSource(NAME("Recam Camera"), lpunk, clsid),
     m_frame_buffer(FrameBuffer::empty()),
     m_valid(fmt.valid),
     m_width(fmt.width),
@@ -190,7 +190,7 @@ Softcam::Softcam(LPUNKNOWN lpunk, const GUID& clsid, HRESULT *phr, FormatInfo fm
     // Calling the SoftcamStream constructor results in calling the CBaseOutputPin
     // constructor which registers the instance to this Softcam instance by calling
     // CSource::AddPin().
-    (void)new SoftcamStream(phr, this, L"Plugcam Camera Stream");
+    (void)new SoftcamStream(phr, this, L"Recam Camera Stream");
 }
 
 
@@ -380,7 +380,7 @@ Softcam::GetStreamCaps(int index, AM_MEDIA_TYPE **out_pmt, BYTE *out_scc)
 
 FrameBuffer Softcam::openMatchingFrameBuffer() const
 {
-    // Plugcam: validate activity and dimensions atomically under the shared-memory mutex
+    // Recam: validate activity and dimensions atomically under the shared-memory mutex
     // before starting watchdogs or marking a resized camera connected.
     return FrameBuffer::openMatching(m_width, m_height);
 }
@@ -424,7 +424,7 @@ FrameBuffer Softcam::acquireFrameBuffer()
         return m_frame_buffer;
     }
 
-    // Plugcam: while paused or stopped (preroll), open transiently without caching in
+    // Recam: while paused or stopped (preroll), open transiently without caching in
     // m_frame_buffer so a downstream renderer blocking Deliver() in State_Paused never
     // pins the shared memory handle across a camera resize.
     return openMatchingFrameBuffer();
@@ -539,7 +539,7 @@ HRESULT SoftcamStream::FillBuffer(IMediaSample *pms)
 
         CAutoLock lock(&m_critsec);
         CRefTime start = m_sample_time;
-        // Plugcam: a live source (framerate 0) delivers frames at the phone's pace, so
+        // Recam: a live source (framerate 0) delivers frames at the phone's pace, so
         // stamp each one with the real stream time. The fixed 60 fps step would make
         // timestamps drift behind the clock and let renderers pile up latency.
         CRefTime now;
@@ -737,3 +737,4 @@ Softcam* SoftcamStream::getParent()
 
 
 } //namespace softcam
+

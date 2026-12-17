@@ -1,4 +1,4 @@
-//! Phones over Wi-Fi: the pairing QR code, finding phones through mDNS, reconnecting a phone
+﻿//! Phones over Wi-Fi: the pairing QR code, finding phones through mDNS, reconnecting a phone
 //! that dropped off the network and moving a cable-connected phone to Wi-Fi.
 //!
 //! All of it is adb's own wireless debugging; nothing is installed on the phone.
@@ -25,7 +25,7 @@ pub const QUICK_TIMEOUT: Duration = Duration::from_secs(5);
 /// Characters that are safe in the `WIFI:` QR payload without escaping.
 const QR_ALPHABET: &[u8] = b"abcdefghijkmnpqrstuvwxyz23456789";
 
-/// Drops adb's numeric duplicate suffix (`" (2)"`, `" (3)"`…) from an mDNS name.
+/// Drops adb's numeric duplicate suffix (`" (2)"`, `" (3)"`â€¦) from an mDNS name.
 pub fn strip_mdns_duplicate(name: &str) -> &str {
     name.strip_suffix(')')
         .and_then(|s| s.rsplit_once(" ("))
@@ -34,7 +34,7 @@ pub fn strip_mdns_duplicate(name: &str) -> &str {
 }
 
 /// The phone's mDNS name inside an adb serial, if the serial is an mDNS one. adb appends
-/// " (2)", " (3)"… when a stale transport still holds the name; that is dropped, so the name
+/// " (2)", " (3)"â€¦ when a stale transport still holds the name; that is dropped, so the name
 /// stays the same phone's and matches `adb mdns services`.
 pub fn mdns_name(serial: &str) -> Option<&str> {
     let name = serial.strip_suffix(MDNS_CONNECT_SUFFIX)?;
@@ -91,7 +91,7 @@ pub struct QrPairing {
 impl QrPairing {
     pub fn new() -> Self {
         Self {
-            name: format!("plugcam-{}", random_text(8)),
+            name: format!("recam-{}", random_text(8)),
             password: random_text(10),
         }
     }
@@ -251,10 +251,10 @@ mod tests {
     #[test]
     fn qr_payload_is_android_studio_format() {
         let q = QrPairing {
-            name: "plugcam-abcd2345".into(),
+            name: "recam-abcd2345".into(),
             password: "pass23word".into(),
         };
-        assert_eq!(q.payload(), "WIFI:T:ADB;S:plugcam-abcd2345;P:pass23word;;");
+        assert_eq!(q.payload(), "WIFI:T:ADB;S:recam-abcd2345;P:pass23word;;");
         let svg = q.svg();
         assert!(svg.starts_with("<svg") && svg.contains("currentColor") && svg.ends_with("</svg>"));
     }
@@ -263,7 +263,7 @@ mod tests {
     fn random_names_differ_and_are_safe() {
         let (a, b) = (QrPairing::new(), QrPairing::new());
         assert_ne!(a, b);
-        assert!(a.name.starts_with("plugcam-") && a.name.len() == 16);
+        assert!(a.name.starts_with("recam-") && a.name.len() == 16);
         assert!(a.password.bytes().all(|c| QR_ALPHABET.contains(&c)));
         assert_eq!(QR_ALPHABET.len(), 32);
     }
@@ -305,3 +305,4 @@ mod tests {
         assert!(!is_wifi_id("834ee2d7"));
     }
 }
+

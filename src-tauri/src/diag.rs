@@ -1,8 +1,8 @@
-//! Diagnostics: where log lines go, and the logs a bug report attaches.
+﻿//! Diagnostics: where log lines go, and the logs a bug report attaches.
 //!
 //! Lines at `info` and up always land in a ring buffer in memory: nothing touches the disk, and
-//! a report still has the recent history to show. The "Detailed log" setting adds Plugcam's own
-//! `debug` lines and writes everything to `plugcam.log` (rotated at 5 MB, one old file kept).
+//! a report still has the recent history to show. The "Detailed log" setting adds Recam's own
+//! `debug` lines and writes everything to `recam.log` (rotated at 5 MB, one old file kept).
 //! A panic or a native crash (an access violation in Media Foundation, say) saves the buffer to
 //! `last-crash.log`, so a crash leaves a trace with the file off too.
 //! Phone serials and the user's profile folder are hidden before a line is stored anywhere.
@@ -38,12 +38,12 @@ use windows::Win32::System::LibraryLoader::{
 #[cfg(windows)]
 use windows::core::PCWSTR;
 
-pub const LOG_FILE: &str = "plugcam.log";
-pub const OLD_LOG_FILE: &str = "plugcam.1.log";
+pub const LOG_FILE: &str = "recam.log";
+pub const OLD_LOG_FILE: &str = "recam.1.log";
 pub const CRASH_FILE: &str = "last-crash.log";
 /// The bundle identifier in `tauri.conf.json`: Tauri keeps the installed app's logs in
 /// `%LOCALAPPDATA%\<identifier>\logs` on Windows, `$XDG_DATA_HOME/<identifier>/logs` on Linux.
-const IDENTIFIER: &str = "io.github.plugcam";
+const IDENTIFIER: &str = "com.recam.app";
 const BUFFER_LINES: usize = 2000;
 const FILE_LIMIT: u64 = 5 * 1024 * 1024;
 /// How much of the log files a report takes, from the end.
@@ -152,7 +152,7 @@ pub fn configure(dir: &Path, detailed: bool) {
     }
 }
 
-/// The "Detailed log" setting: Plugcam's `debug` lines, and everything written to the file.
+/// The "Detailed log" setting: Recam's `debug` lines, and everything written to the file.
 pub fn set_detailed(on: bool) {
     let Some(logger) = LOGGER.get() else { return };
     let changed = logger.lock().file.is_some() != on;
@@ -185,7 +185,7 @@ pub fn log_dir() -> Option<PathBuf> {
     LOGGER.get().and_then(|l| l.lock().dir.clone())
 }
 
-/// Replaces a phone's serial in every later line, e.g. `R5CT1234ABCD` → `***ABCD`.
+/// Replaces a phone's serial in every later line, e.g. `R5CT1234ABCD` â†’ `***ABCD`.
 pub fn hide_serial(serial: &str) {
     if let Some(logger) = LOGGER.get() {
         logger.lock().hide(serial, &mask_serial(serial));
@@ -250,7 +250,7 @@ fn on_panic(text: &str) {
     let Some(mut st) = logger.lock_for_crash() else { return };
     let now = jiff::Timestamp::now();
     st.store(format!("{now:.3} ERROR {text}"));
-    let header = format!("Plugcam {} crashed at {now:.0}\n\n", env!("CARGO_PKG_VERSION"));
+    let header = format!("Recam {} crashed at {now:.0}\n\n", env!("CARGO_PKG_VERSION"));
     st.write_crash(&header);
 }
 
@@ -263,7 +263,7 @@ unsafe extern "system" fn on_exception(info: *const EXCEPTION_POINTERS) -> i32 {
     let record = unsafe { info.as_ref().and_then(|i| i.ExceptionRecord.as_ref()) };
     if let Some(mut st) = LOGGER.get().and_then(Logger::lock_for_crash) {
         let mut header = StackText::<512>::new();
-        let _ = writeln!(header, "Plugcam {} crashed at {:.0}", env!("CARGO_PKG_VERSION"), jiff::Timestamp::now());
+        let _ = writeln!(header, "Recam {} crashed at {:.0}", env!("CARGO_PKG_VERSION"), jiff::Timestamp::now());
         match record {
             Some(r) => {
                 let _ = write!(header, "native exception {:#010X} at {:p}", r.ExceptionCode.0 as u32, r.ExceptionAddress);
@@ -346,7 +346,7 @@ impl<const N: usize> std::fmt::Write for StackText<N> {
 /// Whether a line goes to the buffer and the file.
 fn keeps(metadata: &Metadata, detailed: bool) -> bool {
     metadata.level() <= Level::Info
-        || (detailed && metadata.level() <= Level::Debug && metadata.target().starts_with("plugcam"))
+        || (detailed && metadata.level() <= Level::Debug && metadata.target().starts_with("recam"))
 }
 
 impl Logger {
@@ -392,7 +392,7 @@ impl Log for Logger {
         if !keeps(record.metadata(), self.detailed.load(Ordering::Relaxed)) {
             return;
         }
-        let target = record.target().strip_prefix("plugcam::").unwrap_or(record.target());
+        let target = record.target().strip_prefix("recam::").unwrap_or(record.target());
         let line = format!("{:.3} {:<5} {target}: {}", jiff::Timestamp::now(), record.level(), record.args());
         self.lock().store(line);
     }
@@ -484,7 +484,7 @@ impl State {
         }
     }
 
-    /// Opens `plugcam.log` for appending and adds the buffered lines it does not have yet,
+    /// Opens `recam.log` for appending and adds the buffered lines it does not have yet,
     /// e.g. the start of this session.
     fn open_file(&mut self) -> std::io::Result<()> {
         let dir = self.dir.clone().ok_or_else(|| std::io::Error::other("no log folder"))?;
@@ -547,7 +547,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("plugcam-diag-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("recam-diag-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -621,8 +621,8 @@ mod tests {
     #[test]
     fn stack_text_cuts_at_a_char() {
         let mut t = StackText::<5>::new();
-        let _ = t.write_str("abééé");
-        assert_eq!(t.as_str(), "abé");
+        let _ = t.write_str("abÃ©Ã©Ã©");
+        assert_eq!(t.as_str(), "abÃ©");
     }
 
     #[test]
@@ -651,15 +651,15 @@ mod tests {
     fn log_folder_follows_xdg_data_home() {
         use std::ffi::OsString;
         let os = |s: &str| Some(OsString::from(s));
-        assert_eq!(linux_log_dir(os("/data"), os("/home/ann")), Some(PathBuf::from("/data/io.github.plugcam/logs")));
+        assert_eq!(linux_log_dir(os("/data"), os("/home/ann")), Some(PathBuf::from("/data/com.recam.app/logs")));
         assert_eq!(
             linux_log_dir(None, os("/home/ann")),
-            Some(PathBuf::from("/home/ann/.local/share/io.github.plugcam/logs"))
+            Some(PathBuf::from("/home/ann/.local/share/com.recam.app/logs"))
         );
         // A relative XDG_DATA_HOME is ignored, as the spec says.
         assert_eq!(
             linux_log_dir(os("data"), os("/home/ann")),
-            Some(PathBuf::from("/home/ann/.local/share/io.github.plugcam/logs"))
+            Some(PathBuf::from("/home/ann/.local/share/com.recam.app/logs"))
         );
         assert_eq!(linux_log_dir(None, None), None);
     }
@@ -669,8 +669,8 @@ mod tests {
     fn home_is_shown_as_a_tilde() {
         let mut st = State::default();
         st.hide("/home/ann", "~");
-        st.store("settings at /home/ann/.config/plugcam".into());
-        assert_eq!(st.lines[0], "settings at ~/.config/plugcam");
+        st.store("settings at /home/ann/.config/recam".into());
+        assert_eq!(st.lines[0], "settings at ~/.config/recam");
     }
 
     #[test]
@@ -685,3 +685,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+
+

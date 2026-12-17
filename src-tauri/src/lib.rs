@@ -1,5 +1,5 @@
-#[cfg(not(any(windows, target_os = "linux")))]
-compile_error!("Plugcam supports Windows and Linux only");
+﻿#[cfg(not(any(windows, target_os = "linux")))]
+compile_error!("Recam supports Windows and Linux only");
 
 pub mod adb;
 pub mod app;
@@ -33,3 +33,4 @@ pub mod vmic;
 #[path = "vmic_linux.rs"]
 pub mod vmic;
 pub mod wifi;
+

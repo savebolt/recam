@@ -1,4 +1,4 @@
-//! Downloads and verifies the official VB-CABLE installer on demand.
+﻿//! Downloads and verifies the official VB-CABLE installer on demand.
 
 use std::ffi::c_void;
 use std::fs::{self, File};
@@ -116,7 +116,7 @@ impl Drop for HttpHandle {
 fn download() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     unsafe {
         let session = HttpHandle::new(WinHttpOpen(
-            w!("Plugcam"),
+            w!("Recam"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
@@ -182,7 +182,7 @@ impl StagingDir {
     fn new() -> Result<Self, String> {
         let mut suffix = [0; 16];
         getrandom::fill(&mut suffix).map_err(|err| format!("create random VB-CABLE staging path: {err}"))?;
-        let path = std::env::temp_dir().join(format!("plugcam-vbcable-{:032x}", u128::from_ne_bytes(suffix)));
+        let path = std::env::temp_dir().join(format!("Recam-vbcable-{:032x}", u128::from_ne_bytes(suffix)));
         fs::create_dir(&path).map_err(|err| format!("create VB-CABLE staging directory: {err}"))?;
         Ok(Self(path))
     }
@@ -466,3 +466,5 @@ mod tests {
         }
     }
 }
+
+
