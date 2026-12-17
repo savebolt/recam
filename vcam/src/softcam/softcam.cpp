@@ -1,4 +1,4 @@
-﻿#include "softcam.h"
+#include "softcam.h"
 
 #include <olectl.h>
 #include <initguid.h>
@@ -8,9 +8,10 @@
 
 
 // Plugcam: own CLSID so it never collides with other Softcam-based cameras
+// Recam: own CLSID so it never collides with Plugcam or other Softcam-based cameras
 // {A7E3C9D1-4B2F-4A8E-9C1D-3E5F7A8B9C0D}
 DEFINE_GUID(CLSID_DShowSoftcam,
-0x0xa7e3c9d1, 0x4b2f, 0x4a8e, 0x9c, 0x1d, 0x3e, 0x5f, 0x7a, 0x8b, 0x9c, 0x0d);
+0xa7e3c9d1, 0x4b2f, 0x4a8e, 0x9c, 0x1d, 0x3e, 0x5f, 0x7a, 0x8b, 0x9c, 0x0d);
 
 
 namespace {
