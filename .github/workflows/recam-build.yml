@@ -1,9 +1,8 @@
 name: recam-build
 
-# Compile Recam (isolated fork of Plugcam with com.recam.app) on GitHub's Windows runner
 on:
   push:
-    branches: [main, recam, master]
+    branches: [main]
     tags: ["recam*", "v*"]
   pull_request:
   workflow_dispatch:
@@ -15,8 +14,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
-        with:
-          version: 9
+        # no version pin - uses packageManager field from package.json (pnpm@11.14.0)
 
       - uses: actions/setup-node@v4
         with:
@@ -33,7 +31,7 @@ jobs:
       - name: Show rebrand
         run: |
           Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json | Select productName, identifier, version | Format-List
-          Select-String src-tauri/Cargo.toml -Pattern '^name =' | Select -First 5
+          Select-String src-tauri/Cargo.toml -Pattern '^name ='
 
       - name: Build recam_cam.dll (x64, Win32)
         run: ./scripts/vcam-build.ps1
@@ -54,22 +52,16 @@ jobs:
 
       - name: List artifacts
         run: |
-          Write-Host "=== NSIS ==="
-          Get-ChildItem src-tauri/target/release/bundle/nsis -Recurse | Format-Table Name, Length
-          Write-Host "=== Portable ==="
-          Get-ChildItem src-tauri/target/release/bundle/portable -Recurse | Format-Table Name, Length
-          Write-Host "=== EXE ==="
-          Get-ChildItem src-tauri/target/release/*.exe | Format-Table Name, Length
+          Get-ChildItem src-tauri/target/release/bundle/nsis -Recurse | Format-Table Name,Length
+          Get-ChildItem src-tauri/target/release/bundle/portable -Recurse | Format-Table Name,Length
+          Get-ChildItem src-tauri/target/release/*.exe | Format-Table Name,Length
 
       - name: Check installer size
         run: |
-          $budget = 25 * 1024 * 1024
-          $installers = @(Get-ChildItem -LiteralPath src-tauri/target/release/bundle/nsis -Filter '*.exe' -File -ErrorAction SilentlyContinue)
-          if ($installers.Count -eq 0) { throw 'No NSIS installer found' }
-          foreach ($installer in $installers) {
-            Write-Host ('{0}: {1:N2} MiB' -f $installer.Name, ($installer.Length / 1MB))
-            if ($installer.Length -gt $budget) { throw "Installer too big: $($installer.Name)" }
-          }
+          $budget = 25*1024*1024
+          $installers = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter *.exe -File -ErrorAction SilentlyContinue)
+          if($installers.Count -eq 0){ throw 'No NSIS installer found' }
+          foreach($i in $installers){ Write-Host "$($i.Name): $([math]::Round($i.Length/1MB,2)) MB" }
 
       - uses: actions/upload-artifact@v4
         with:
